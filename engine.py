@@ -1,0 +1,393 @@
+"""TRACE Detective: explainable, retrospective anomaly triage for CSV data.
+Educational prototype; not a fraud classifier or a decision to block a payment.
+"""
+from collections import defaultdict, Counter
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from statistics import median
+from bisect import bisect_left, bisect_right
+from io import StringIO
+import csv, re, math, random, json
+
+MAX_ROWS = 10000
+GROUPS = {
+    'financial': 'Финансовые', 'time': 'Временные', 'behavior': 'Поведенческие',
+    'graph': 'Графовые', 'flow': 'Движение средств', 'ml': 'ML-сигнал'
+}
+# Each signal has a category and a prototype weight. Tune only after inspecting the official data.
+RULES = {
+    'large': ('financial', 30, 'Необычно крупная сумма'),
+    'round': ('financial', 12, 'Сумма около круглого порога'),
+    'digits': ('financial', 12, 'Повторяющиеся цифры в сумме'),
+    'night': ('time', 10, 'Нетипичная ночная операция'),
+    'burst': ('time', 24, 'Серия переводов'),
+    'weekend': ('time', 24, 'Активность только в выходные'),
+    'new': ('behavior', 20, 'Новый / впервые наблюдаемый счёт'),
+    'new_recipient': ('behavior', 12, 'Резкая смена получателей'),
+    'same_amount': ('behavior', 32, 'Одинаковые суммы разным получателям'),
+    'dormant': ('behavior', 22, 'Возобновление активности'),
+    'geo': ('behavior', 30, 'Изменение географии переводов'),
+    'cycle': ('graph', 40, 'Циклические переводы'),
+    'mirror': ('graph', 25, 'Зеркальные переводы'),
+    'cluster': ('graph', 18, 'Плотная группа счетов'),
+    'fanin': ('graph', 28, 'Много отправителей на один счёт'),
+    'transit': ('flow', 40, 'Транзитный перевод'),
+    'refund': ('flow', 38, 'Перевод после возврата'),
+    'ml': ('ml', 10, 'Статистическая аномалия (Isolation Forest)')
+}
+CAPS = {'financial':35,'time':30,'behavior':40,'graph':45,'flow':45,'ml':10}
+ALIASES = {
+ 'id': ['transaction_id','transactionid','tx_id','txid','id','transaction','ид_операции','id_операции','номер_операции'],
+ 'sender': ['sender_account','sender_account_id','sender_id','sender','from_account','from_account_id','from_id','from','account_from','source_account','source_account_id','source','payer','payer_id','отправитель','счет_отправителя','счёт_отправителя'],
+ 'recipient': ['recipient_account','recipient_account_id','recipient_id','recipient','receiver_account','receiver_account_id','receiver_id','receiver','to_account','to_account_id','to_id','to','account_to','target_account','target_account_id','target','destination','destination_account','payee','payee_id','beneficiary','получатель','счет_получателя','счёт_получателя'],
+ 'amount': ['amount','transaction_amount','amount_kzt','sum','value','payment_amount','amount_tenge','сумма','сумма_операции'],
+ 'time': ['timestamp','transaction_timestamp','transaction_time','transaction_date','datetime','date_time','date','time','created_at','operation_date','operation_time','дата','время','дата_время'],
+ 'type': ['transaction_type','operation_type','payment_type','type','kind','тип','тип_операции'],
+ 'status': ['status','transaction_status','payment_status','operation_status','статус'],
+ 'geo': ['recipient_region','receiver_region','destination_region','recipient_country','receiver_country','destination_country','to_country','to_region','recipient_city','receiver_city','destination_city','region','country','city','география','регион_получателя','страна_получателя','город_получателя'],
+ 'currency': ['currency','currency_code','ccy','валюта'],
+ 'created': ['sender_created_at','sender_account_created_at','sender_opened_at','account_created_at','account_open_date','дата_открытия_счета']
+}
+REQUIRED = ['id','sender','recipient','amount','time']
+
+class DataError(ValueError):
+    def __init__(self, message, headers=None):
+        super().__init__(message)
+        self.headers = headers or []
+
+def norm(s):
+    return re.sub(r'[^\w]+','_',s.strip().lower()).strip('_')
+
+def read_csv(raw, mapping=None):
+    if isinstance(raw, bytes):
+        for enc in ('utf-8-sig','cp1251'):
+            try:
+                raw=raw.decode(enc); break
+            except UnicodeDecodeError: pass
+        else: raise DataError('Не удалось прочитать кодировку файла.')
+    if not raw.strip(): raise DataError('Файл пуст.')
+    raw=raw.lstrip('\ufeff')
+    try: dialect=csv.Sniffer().sniff(raw[:8192], delimiters=',;\t')
+    except csv.Error: dialect=csv.excel
+    reader=csv.DictReader(StringIO(raw), dialect=dialect)
+    headers=reader.fieldnames or []
+    if not headers or len(set(headers))!=len(headers): raise DataError('Нет заголовков или они дублируются.', headers)
+    bynorm={norm(h):h for h in headers}
+    actual={}
+    for field,aliases in ALIASES.items():
+        if mapping and field in mapping:
+            if mapping[field] in headers: actual[field]=mapping[field]
+        else:
+            for a in aliases:
+                if a in bynorm:
+                    actual[field]=bynorm[a];break
+    missing=[f for f in REQUIRED if f not in actual]
+    if missing:
+        raise DataError('Не найдены обязательные поля: '+', '.join(missing)+'. Выберите соответствующие колонки вручную.', headers)
+    if len({actual[k] for k in REQUIRED}) != len(REQUIRED):
+        raise DataError('Для обязательных полей выберите разные колонки.',headers)
+    rows=[]; ids=set()
+    for line,row in enumerate(reader,2):
+        if line>MAX_ROWS+1: raise DataError(f'Максимум {MAX_ROWS} строк в прототипе.',headers)
+        if None in row: raise DataError(f'Строка {line}: лишние значения. Проверьте разделители CSV.',headers)
+        def val(k): return (row.get(actual.get(k,'')) or '').strip()
+        try:
+            tid,src,dst=val('id'),val('sender'),val('recipient')
+            if not all((tid,src,dst)) or any(len(v)>160 for v in (tid,src,dst)):
+                raise ValueError('пустой или слишком длинный идентификатор')
+            if tid in ids: raise ValueError('повторяется ID транзакции')
+            a=val('amount').replace(' ','').replace('\u00a0','').replace('\u202f','')
+            if ',' in a and '.' in a:
+                a=a.replace(',','') if a.rfind('.')>a.rfind(',') else a.replace('.','').replace(',','.')
+            else: a=a.replace(',','.')
+            amount=Decimal(a)
+            if not amount.is_finite() or amount<0 or amount>Decimal('1e15'):
+                raise ValueError('некорректная сумма')
+            dt=parse_time(val('time'))
+            created=None
+            if val('created'):
+                try: created=parse_time(val('created'))
+                except ValueError: pass
+            rows.append({'id':tid,'sender':src,'recipient':dst,'amount':float(amount),'decimal':amount,
+                         'dt':dt,'has_clock':bool(re.search(r'\d{1,2}:\d{2}',val('time'))),'type':val('type')[:120],'status':val('status')[:120],
+                         'geo':val('geo')[:120], 'currency':val('currency').upper()[:12] or 'KZT',
+                         'created':created, 'signals':{},'links':set()})
+            ids.add(tid)
+        except (ValueError, InvalidOperation, OverflowError) as exc:
+            raise DataError(f'Строка {line}: {exc}.', headers) from exc
+    if not rows: raise DataError('Нет транзакций.',headers)
+    return rows,actual
+
+def parse_time(x):
+    try:
+        d=datetime.fromisoformat(x.replace('Z','+00:00'))
+        # Calendar rules use the timestamp's supplied local wall time.
+        return d.replace(tzinfo=None)
+    except ValueError: pass
+    for fmt in ('%d.%m.%Y %H:%M:%S','%d.%m.%Y %H:%M','%d.%m.%Y','%Y/%m/%d %H:%M:%S',
+                '%Y/%m/%d %H:%M','%d/%m/%Y %H:%M:%S','%d/%m/%Y %H:%M','%d/%m/%Y',
+                '%Y-%m-%d %H:%M:%S','%Y-%m-%d %H:%M','%Y-%m-%d'):
+        try:return datetime.strptime(x,fmt)
+        except ValueError: pass
+    raise ValueError('не удалось распознать дату/время: '+x[:80])
+
+def add(t, code, explanation, related=()):
+    if code not in t['signals']:
+        t['signals'][code]=explanation
+    for r in related:
+        if r['id']!=t['id'] and len(t['links'])<100:
+            t['links'].add(r['id'])
+
+def level(score): return 'high' if score>=70 else 'medium' if score>=40 else 'low'
+
+def amount_text(x): return f'{x:,.2f}'.rstrip('0').rstrip('.').replace(',',' ')
+def repeated_digits(d):
+    if d != d.to_integral_value(): return False
+    s=str(int(d))
+    return len(s)>=4 and any(len(set(s))>1 and s==(''.join(s[i%p] for i in range(len(s)))) for p in (2,3) if len(s)>=2*p) or len(s)>=4 and len(set(s))==1
+
+def analyze(raw, mapping=None, use_ml=True):
+    rows,actual=read_csv(raw,mapping)
+    ordered=sorted(rows,key=lambda t:(t['dt'],t['id']))
+    outgoing=defaultdict(list); incoming=defaultdict(list); activity=defaultdict(list)
+    edges=defaultdict(list); amounts=defaultdict(list); geo_history=defaultdict(list)
+    for t in ordered:
+        a,b,c=t['sender'],t['recipient'],t['currency']
+        outgoing[a].append(t); incoming[b].append(t); activity[a].append(t)
+        if b!=a: activity[b].append(t)
+        edges[a,b].append(t); amounts[c].append(t['amount'])
+    med_currency={c:median(v) for c,v in amounts.items()}
+    global_start=ordered[0]['dt']; global_end=ordered[-1]['dt']
+    chains=[]; chain_keys=set()
+    def chain(kind, txs):
+        key=(kind,tuple(t['id'] for t in txs))
+        if key in chain_keys or len(chains)>=300: return
+        chain_keys.add(key)
+        chains.append({'kind':kind,'ids':list(key[1]),'accounts':[txs[0]['sender']]+[t['recipient'] for t in txs],
+                       'currency':txs[0]['currency'],'start':txs[0]['dt'].isoformat(sep=' '),'end':txs[-1]['dt'].isoformat(sep=' '),
+                       'amount':txs[0]['amount']})
+    # Individual and sender-history features.
+    for a,ts in outgoing.items():
+        hist=defaultdict(list); recipients=Counter(); geo_counts=Counter(); last=None
+        for idx,t in enumerate(ts):
+            c=t['currency']; x=t['amount']; previous=hist[c]
+            baseline=median(previous) if len(previous)>=3 else med_currency[c]
+            if baseline>0 and x>=max(4*baseline, 2*med_currency[c]):
+                add(t,'large',f'Сумма в {x/baseline:.1f} раза выше медианы '+('предыдущих переводов счёта.' if len(previous)>=3 else 'операций в той же валюте.'))
+            # Low-strength numeric pattern; never sufficient alone.
+            if x>0 and any(0.96*q<=x<q for q in (10000,50000,100000,500000,1000000)):
+                add(t,'round','Сумма находится немного ниже круглого значения.')
+            if repeated_digits(t['decimal']):
+                add(t,'digits','В целой сумме повторяется цифровой узор.')
+            if t['has_clock'] and t['dt'].hour<5 and (idx<5 or sum(p['has_clock'] and p['dt'].hour<5 for p in ts[:idx])/idx<.25):
+                add(t,'night','Операция совершена в ночное время, необычное для наблюдаемой истории.')
+            if last and t['dt']-last['dt']>=timedelta(days=14) and idx>=3:
+                add(t,'dormant','После длительного перерыва счёт возобновил исходящие переводы.')
+            if idx>=8 and not recipients[t['recipient']]:
+                old=Counter(p['recipient'] for p in ts[:idx-3])
+                recent=ts[idx-3:idx+1]
+                if old and max(old.values())/sum(old.values())>=.5 and len({p['recipient'] for p in recent if p['recipient'] not in old})>=3:
+                    add(t,'new_recipient','После устойчивого круга получателей появились несколько новых получателей.')
+            g=t['geo'].casefold()
+            if g:
+                total=sum(geo_counts.values())
+                if total>=5 and not geo_counts[g] and max(geo_counts.values())/total>=.65:
+                    add(t,'geo','Получатель из нового региона/страны; ранее преобладала другая география.')
+                geo_counts[g]+=1
+            last=t; recipients[t['recipient']]+=1; previous.append(x)
+        # Sustained weekend-only behavior spanning more than one weekend.
+        days={t['dt'].date() for t in ts}
+        weekends={t['dt'].date()-timedelta(days=t['dt'].weekday()) for t in ts}
+        if len(ts)>=4 and len(weekends)>=2 and all(t['dt'].weekday()>=5 for t in ts) and (global_end-global_start).days>=7:
+            for t in ts: add(t,'weekend',f'Все {len(ts)} исходящих операций счёта — в выходные за разные недели.',ts)
+        # Same exact amount to multiple recipients (per currency).
+        groups=defaultdict(list)
+        for t in ts: groups[t['currency'],t['decimal']].append(t)
+        for group in groups.values():
+            distinct=len({t['recipient'] for t in group})
+            if len(group)>=4 and distinct>=4:
+                for t in group: add(t,'same_amount',f'Одинаковая сумма направлена {distinct} разным получателям.',group)
+        # Time burst, rolling time-window.
+        left=0
+        for i,t in enumerate(ts):
+            while t['dt']-ts[left]['dt']>timedelta(minutes=10): left+=1
+            if i-left+1>=4:
+                g=[q for q in ts[left:i+1] if q['has_clock']]
+                if len(g)>=4:
+                    for q in g: add(q,'burst','Несколько исходящих операций в коротком интервале.',g)
+    for a,ts in incoming.items():
+        # Many distinct senders in a rolling day.
+        left=0; counts=Counter()
+        for i,t in enumerate(ts):
+            counts[t['sender']]+=1
+            while t['dt']-ts[left]['dt']>timedelta(hours=24):
+                k=ts[left]['sender']; counts[k]-=1
+                if counts[k]==0: del counts[k]
+                left+=1
+            if len(counts)>=5:
+                group=ts[left:i+1]
+                for q in group: add(q,'fanin','За короткий период счёт получает операции от множества отправителей.',group)
+    # Matched chronological flows, not proof of tracing particular funds.
+    outgoing_times={a:[t['dt'] for t in ts] for a,ts in outgoing.items()}
+    def next_txs(t, hours=1):
+        ts=outgoing.get(t['recipient'],[]); times=outgoing_times.get(t['recipient'],[])
+        l=bisect_right(times,t['dt']); r=bisect_right(times,t['dt']+timedelta(hours=hours))
+        return [q for q in ts[l:r] if q['has_clock']] if t['has_clock'] else []
+    def matching(t,q):
+        return (t['currency']==q['currency'] and t['amount']>0 and .80*t['amount']<=q['amount']<=1.05*t['amount'])
+    def is_refund(t):
+        s=norm(t['type']+' '+t['status'])
+        return any(w in s for w in ('refund','chargeback','reversal','refunded','возврат','возвращен','возвращён','сторно'))
+    for t in ordered:
+        # Group bounded to avoid pathological expansion. Prefer closest amount and earliest event.
+        candidates=[q for q in next_txs(t) if matching(t,q)]
+        candidates.sort(key=lambda q:(abs(q['amount']-t['amount']),q['dt']))
+        for q in candidates[:4]:
+            if q['recipient']==t['sender']:
+                add(t,'mirror','Обнаружен встречный перевод близкой суммы.',[q]);add(q,'mirror','Обнаружен встречный перевод близкой суммы.',[t])
+                continue
+            add(t,'transit','После входящего перевода обнаружен близкий по сумме исходящий перевод через посредника.',[q])
+            add(q,'transit','Сумма близка к недавнему входящему переводу счёта.',[t])
+            chain('transit',[t,q])
+            if is_refund(t):
+                add(t,'refund','Возврат сопровождается последующим переводом третьему счёту.',[q])
+                add(q,'refund','Перевод третьему лицу следует за явно обозначенным возвратом.',[t])
+                chain('refund',[t,q])
+            # Search time-ordered chains through three or four distinct accounts and cycles.
+            def extend(path, seen):
+                if len(path)>=4:return
+                for n in [u for u in next_txs(path[-1]) if matching(path[-1],u)][:4]:
+                    full=path+[n]
+                    if n['recipient']==path[0]['sender'] and len(full)>=3:
+                        for item in full: add(item,'cycle','Обнаружена хронологическая замкнутая цепочка переводов близкой суммы.',full)
+                        chain('cycle',full)
+                    elif n['recipient'] not in seen:
+                        if len(full)>=3:
+                            for item in full: add(item,'transit','Операция входит в хронологическую цепочку посредников.',full)
+                            chain('chain',full)
+                        extend(full,seen|{n['recipient']})
+            extend([t,q],{t['sender'],t['recipient'],q['recipient']})
+    # Account first observed vs confirmed creation date.
+    for a,ts in activity.items():
+        first=ts[0]['dt']
+        if len(ts)<2: continue
+        ins=incoming.get(a,[]); outs=outgoing.get(a,[])
+        recent=[t for t in outs if t['dt']-first<=timedelta(days=1)]
+        for t in recent:
+            age=t['dt']-(t['created'] or first)
+            if timedelta(0)<=age<=timedelta(days=1) and (t['created'] or first-global_start>=timedelta(days=2)) and t['amount']>=2*med_currency[t['currency']] and any(q['dt']<=t['dt'] and q['currency']==t['currency'] for q in ins):
+                add(t,'new','Крупный исходящий перевод в начале активности '+('недавно открытого счёта.' if t['created'] else 'впервые наблюдаемого счёта (дата открытия неизвестна).'))
+    # Dense local neighborhoods. Do not mark every member of a giant connected component as suspicious.
+    neighbors=defaultdict(set)
+    for a,b in edges:
+        if a!=b: neighbors[a].add(b); neighbors[b].add(a)
+    for a,b in edges:
+        common=neighbors[a]&neighbors[b]
+        if len(common)>=2 and a!=b:
+            for t in edges[a,b]: add(t,'cluster','Счета входят в группу с несколькими общими соседями.')
+    # Optional independent statistical signal, trained only on numeric features, no fraud labels.
+    ml_status='Отключён'
+    if use_ml and len(rows)>=50:
+        try:
+            from sklearn.ensemble import IsolationForest
+            features=[[math.log1p(t['amount']/max(1,med_currency[t['currency']])),t['dt'].hour,
+                       t['dt'].weekday(),math.log1p(len(outgoing[t['sender']])),math.log1p(len(incoming[t['recipient']])),
+                       len(neighbors[t['sender']]),len(neighbors[t['recipient']]),len(t['signals'])] for t in rows]
+            model=IsolationForest(n_estimators=100,contamination=.05,random_state=42,n_jobs=1)
+            labels=model.fit_predict(features)
+            for t,label in zip(rows,labels):
+                if label<0:add(t,'ml','Модель выделила нетипичное сочетание числовых признаков; это не вероятность мошенничества.')
+            ml_status='Активен · Isolation Forest'
+        except ImportError: ml_status='Недоступен: установите scikit-learn'
+    elif use_ml: ml_status='Недостаточно строк для ML (нужно 50)'
+    out=[]; by_id={}; hits=Counter()
+    for t in rows:
+        groups=Counter()
+        ordered_codes=sorted(t['signals'],key=lambda k:(-RULES[k][1],k))
+        for code in ordered_codes:
+            cat,weight,_=RULES[code];groups[cat]+=weight;hits[code]+=1
+        capped={cat:min(CAPS[cat],groups[cat]) for cat in GROUPS}
+        score=min(100,sum(capped.values()))
+        # All active rules retained; concise explanations limited to three.
+        public={k:t[k] for k in ('id','sender','recipient','amount','currency','geo','status','type')}
+        public.update(time=t['dt'].isoformat(sep=' '),score=score,level=level(score),
+                      reasons=[t['signals'][k] for k in ordered_codes[:3]] or ['Выраженных аномалий по доступным данным не обнаружено.'],
+                      signals=ordered_codes,details={k:t['signals'][k] for k in ordered_codes},categories=capped,
+                      related=sorted(t['links']))
+        out.append(public);by_id[t['id']]=public
+    accounts=[]
+    for a,ts in activity.items():
+        ranked=sorted((by_id[t['id']] for t in ts),key=lambda x:-x['score'])
+        score=ranked[0]['score']
+        counts=Counter(k for t in ranked for k in t['signals'])
+        codes=[k for k,_ in counts.most_common()]
+        accounts.append({'id':a,'score':score,'level':level(score),'incoming':len(incoming.get(a,[])),
+                         'outgoing':len(outgoing.get(a,[])),'count':len(ts),'signals':codes,
+                         'reasons':ranked[0]['reasons'],'categories':{c:max(t['categories'][c] for t in ranked) for c in GROUPS}})
+    accounts.sort(key=lambda a:(-a['score'],a['id']))
+    chains.sort(key=lambda c:(0 if c['kind']=='cycle' else 1 if c['kind']=='chain' else 2, -max(by_id[i]['score'] for i in c['ids']),c['start']))
+    rule_list=[]
+    for code,(cat,weight,name) in RULES.items():
+        available=True;note=''
+        if code=='geo' and ('geo' not in actual or not any(t['geo'] for t in rows)):
+            available=False;note='Нет данных о регионе/стране получателя.'
+        if code=='refund' and not ({'type','status'}&actual.keys()):
+            available=False;note='Нет типа или статуса операции.'
+        if code in {'night','burst','transit','mirror','cycle','refund'} and not any(t['has_clock'] for t in rows):
+            available=False;note='В CSV указаны даты без времени суток.'
+        if code=='ml' and not ml_status.startswith('Активен'):
+            available=False;note=ml_status
+        rule_list.append({'id':code,'category':cat,'name':name,'weight':weight,'hits':hits[code],
+                          'available':available,'note':note,'custom':code in {'weekend','same_amount','refund','digits','geo','cycle','mirror','cluster','dormant','new_recipient'}})
+    totals=defaultdict(float); days=Counter();weekdays=Counter()
+    for t in rows: totals[t['currency']]+=t['amount'];days[t['dt'].date().isoformat()]+=1;weekdays[t['dt'].weekday()]+=1
+    return {'transactions':out,'accounts':accounts,'chains':chains,'rules':rule_list,'groups':GROUPS,'caps':CAPS,
+            'mapping':actual,'ml_status':ml_status,'stats':{'count':len(rows),'accounts':len(accounts),
+            'totals':dict(totals),'levels':dict(Counter(t['level'] for t in out)),'high_accounts':sum(a['score']>=70 for a in accounts),
+            'days':sorted(days.items()),'weekdays':[weekdays[i] for i in range(7)],'chains':len(chains),
+            'from':global_start.date().isoformat(),'to':global_end.date().isoformat()},'notes':[
+                'Ретроспективный анализ: часть признаков учитывает весь загруженный период.',
+                'Risk Score — приоритет проверки, не вероятность мошенничества.',
+                'Время берётся из CSV без пересчёта часового пояса. При смешанных часовых поясах предварительно приведите даты к единому локальному времени.',
+                'Для строк без времени суток ночные и быстрые транзитные признаки неприменимы.',
+                'Оценка счёта — максимальный Risk Score связанных операций.']}
+
+def demo_csv():
+    rng=random.Random(27); buf=StringIO(); w=csv.writer(buf)
+    w.writerow(['TRANSACTION_ID','SENDER_ACCOUNT','RECIPIENT_ACCOUNT','AMOUNT','TIMESTAMP','TRANSACTION_TYPE','STATUS','RECIPIENT_REGION','CURRENCY'])
+    tx=[]
+    def item(a,b,amount,dt,typ='transfer',status='completed',geo='Актобе'):tx.append((a,b,amount,dt.isoformat(sep=' '),typ,status,geo,'KZT'))
+    start=datetime(2026,11,1,9)
+    # Background transactions: spread across accounts, amounts, days.
+    for i in range(950):
+        a=f'A{rng.randint(1,120):03d}'; b=f'A{rng.randint(121,240):03d}'
+        item(a,b,rng.randint(700,18500),start+timedelta(days=rng.randint(0,29),hours=rng.randint(0,10),minutes=rng.randint(0,59)))
+    # Intentionally constructed, labeled synthetic patterns; not competition data.
+    for d in (7,8,14,15,21,22):
+        item('W001',f'W{d:03d}',12121,start.replace(hour=12)+timedelta(days=d-1))
+    for i in range(6):item('S001',f'S{i+2:03d}',23232,datetime(2026,11,18,2,0)+timedelta(minutes=2*i))
+    for i in range(4):item(f'C{i+1:03d}',f'C{(i+1)%4+1:03d}',150000-i*1000,datetime(2026,11,20,3,0)+timedelta(minutes=4*i))
+    for i in range(4):item(f'P{i+1:03d}',f'P{i+2:03d}',98000-i*500,datetime(2026,11,22,1,0)+timedelta(minutes=3*i))
+    item('M001','M002',49000,datetime(2026,11,23,10));item('M002','M001',48900,datetime(2026,11,23,10,20))
+    item('R002','R001',34343,datetime(2026,11,24,15),'refund','refunded')
+    item('R001','R003',34200,datetime(2026,11,24,15,5))
+    for i in range(7):item('G001',f'G{i+2:03d}',3500,datetime(2026,11,2+i,13))
+    for i,g in enumerate(('Алматы','Астана','Павлодар')):item('G001',f'GX{i:02d}',70000,datetime(2026,11,26,2,i),geo=g)
+    for i in range(6):item(f'F{i+1:03d}','F900',19900,datetime(2026,11,27,9,i))
+    item('F900','F901',119000,datetime(2026,11,27,9,20))
+    for i in range(3):item('D001','D002',2200,datetime(2026,11,1+i,12))
+    item('D001','D003',99000,datetime(2026,11,28,2))
+    for a,b in [('K001','K002'),('K001','K003'),('K001','K004'),('K002','K003'),('K002','K004')]:
+        item(a,b,6200,datetime(2026,11,21,12))
+    while len(tx)<1000:
+        i=len(tx);item('Z001',f'Z{i:03d}',rng.randint(800,3000),datetime(2026,11,29,14)+timedelta(minutes=i%60))
+    assert len(tx)==1000, len(tx)
+    tx.sort(key=lambda t:t[3])
+    for i,t in enumerate(tx,1):w.writerow([f'T{i:06d}',*t])
+    return buf.getvalue()
+
+def results_csv(result):
+    buf=StringIO(newline='');w=csv.writer(buf,lineterminator='\n')
+    w.writerow(['TRANSACTION_ID','RISK_SCORE'])
+    for t in result['transactions']:w.writerow([t['id'],t['score']])
+    return buf.getvalue()

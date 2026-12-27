@@ -1,0 +1,29 @@
+import io,json,unittest
+from wsgiref.util import setup_testing_defaults
+from app import app
+from engine import demo_csv
+
+def call(path,method='GET',payload=None):
+    env={};setup_testing_defaults(env)
+    env['PATH_INFO']=path;env['REQUEST_METHOD']=method
+    raw=json.dumps(payload).encode('utf-8') if payload is not None else b''
+    env['CONTENT_LENGTH']=str(len(raw));env['wsgi.input']=io.BytesIO(raw)
+    seen={}
+    def start(status,headers):seen.update(status=status,headers=dict(headers))
+    seen['body']=b''.join(app(env,start))
+    return seen
+class ApiTest(unittest.TestCase):
+    def test_static(self):
+        for path in ['/', '/static/app.js','/static/style.css','/health','/demo.csv']:
+            self.assertEqual(call(path)['status'],'200 OK')
+    def test_upload(self):
+        r=call('/api/analyze','POST',{'csv':demo_csv(),'ml':False})
+        self.assertEqual(r['status'],'200 OK')
+        self.assertEqual(json.loads(r['body'])['stats']['count'],1000)
+    def test_bad_headers(self):
+        r=call('/api/analyze','POST',{'csv':'a,b\n1,2'})
+        self.assertEqual(r['status'],'400 Bad Request')
+        self.assertEqual(json.loads(r['body'])['headers'],['a','b'])
+    def test_mapping(self):
+        r=call('/api/analyze','POST',{'csv':'x;y;z;a;b\n1;A;B;100;2026-11-01 10:00\n','mapping':{'id':'x','sender':'y','recipient':'z','amount':'a','time':'b'}})
+        self.assertEqual(r['status'],'200 OK')
