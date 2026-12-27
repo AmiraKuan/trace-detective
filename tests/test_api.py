@@ -20,6 +20,15 @@ class ApiTest(unittest.TestCase):
         r=call('/api/analyze','POST',{'csv':demo_csv(),'ml':False})
         self.assertEqual(r['status'],'200 OK')
         self.assertEqual(json.loads(r['body'])['stats']['count'],1000)
+    def test_explanation_payload(self):
+        r=call('/api/demo')
+        self.assertEqual(r['status'],'200 OK')
+        data=json.loads(r['body'])
+        self.assertTrue(all(t['score_breakdown']['score']==t['score'] for t in data['transactions']))
+        self.assertTrue(all('ml_explanation' in t for t in data['transactions']))
+        if data['ml_status'].startswith('Активен'):
+            t=next(t for t in data['transactions'] if 'ml' in t['signals'])
+            self.assertEqual(len(t['ml_explanation']['features']),8)
     def test_bad_headers(self):
         r=call('/api/analyze','POST',{'csv':'a,b\n1,2'})
         self.assertEqual(r['status'],'400 Bad Request')

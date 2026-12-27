@@ -146,6 +146,73 @@ def repeated_digits(d):
     s=str(int(d))
     return len(s)>=4 and any(len(set(s))>1 and s==(''.join(s[i%p] for i in range(len(s)))) for p in (2,3) if len(s)>=2*p) or len(s)>=4 and len(set(s))==1
 
+# Human-readable names in exactly the same order as the original ML input.
+ML_FEATURES = (
+    ('amount_ratio','Сумма относительно медианы валюты'),
+    ('hour','Час операции'), ('weekday','День недели'),
+    ('sender_count','Исходящие операции отправителя'),
+    ('recipient_count','Входящие операции получателя'),
+    ('sender_neighbors','Связи отправителя'),
+    ('recipient_neighbors','Связи получателя'),
+    ('rule_count','Количество сработавших правил'),
+)
+
+def display_feature(index, value):
+    # Reverse the log transforms for readability. Hour/weekdays/counts retain
+    # their original integer values (weekday 0 = Monday).
+    if index in (0,3,4):
+        value=math.expm1(float(value))
+    return float(value) if index==0 else int(round(value))
+
+def explain_ml(model, features, labels):
+    """Evaluate single-feature replacements for flagged rows, not causal attributions.
+
+    Reference values are observed lower medians in the uploaded dataset, in
+    model space. Replacing one feature leaves every other value unchanged.
+    A positive decision-function change means the variant is less anomalous.
+    Effects need not sum and are not points or fraud probabilities.
+    """
+    import numpy as np
+    matrix=np.asarray(features,dtype=float)
+    decisions=model.decision_function(matrix)
+    flagged=np.flatnonzero(np.asarray(labels)<0)
+    result=[{'status':'flagged' if label<0 else 'not_flagged',
+             'decision':float(decision)} for label,decision in zip(labels,decisions)]
+    if not len(flagged):
+        return result
+    # A real observed value avoids inventing fractional hours or weekdays.
+    reference=np.sort(matrix,axis=0)[(len(matrix)-1)//2]
+    selected=matrix[flagged]
+    # Vectorized batch: at most 8 variants per flagged transaction.
+    variants=np.repeat(selected,len(ML_FEATURES),axis=0)
+    indices=np.arange(len(variants))
+    columns=np.tile(np.arange(len(ML_FEATURES)),len(flagged))
+    variants[indices,columns]=reference[columns]
+    replaced=model.decision_function(variants).reshape(len(flagged),len(ML_FEATURES))
+    for row_idx,values in zip(flagged,replaced):
+        base=decisions[row_idx]
+        items=[]
+        for j,(key,name) in enumerate(ML_FEATURES):
+            items.append({'id':key,'name':name,
+                          'observed':display_feature(j,matrix[row_idx,j]),
+                          'reference':display_feature(j,reference[j]),
+                          'delta':float(values[j]-base)})
+        items.sort(key=lambda item:-item['delta'])
+        result[row_idx]['features']=items
+    return result
+
+def score_breakdown(groups):
+    """Exact accounting of category and final caps, preserving the original score."""
+    categories=[{'id':cat,'raw':groups[cat],'cap':CAPS[cat],
+                 'applied':min(CAPS[cat],groups[cat])} for cat in GROUPS]
+    raw=sum(c['raw'] for c in categories)
+    subtotal=sum(c['applied'] for c in categories)
+    rules_only=min(100,sum(c['applied'] for c in categories if c['id']!='ml'))
+    score=min(100,subtotal)
+    return {'categories':categories,'raw':raw,'subtotal':subtotal,
+            'category_reduction':raw-subtotal,'final_reduction':subtotal-score,
+            'rules_only':rules_only,'ml_effect':score-rules_only,'score':score}
+
 def analyze(raw, mapping=None, use_ml=True):
     rows,actual=read_csv(raw,mapping)
     ordered=sorted(rows,key=lambda t:(t['dt'],t['id']))
@@ -173,16 +240,18 @@ def analyze(raw, mapping=None, use_ml=True):
             c=t['currency']; x=t['amount']; previous=hist[c]
             baseline=median(previous) if len(previous)>=3 else med_currency[c]
             if baseline>0 and x>=max(4*baseline, 2*med_currency[c]):
-                add(t,'large',f'Сумма в {x/baseline:.1f} раза выше медианы '+('предыдущих переводов счёта.' if len(previous)>=3 else 'операций в той же валюте.'))
+                source=f'{len(previous)} предыдущих переводов этого счёта в той же валюте' if len(previous)>=3 else 'всех операций в той же валюте (личной истории недостаточно)'
+                add(t,'large',f'Сумма {amount_text(x)} {c}; медиана ({source}) — {amount_text(baseline)} {c}. Отношение: {x/baseline:.1f} раза.')
             # Low-strength numeric pattern; never sufficient alone.
             if x>0 and any(0.96*q<=x<q for q in (10000,50000,100000,500000,1000000)):
-                add(t,'round','Сумма находится немного ниже круглого значения.')
+                add(t,'round',f'Сумма {amount_text(x)} {c} немного ниже круглого значения.')
             if repeated_digits(t['decimal']):
-                add(t,'digits','В целой сумме повторяется цифровой узор.')
+                add(t,'digits',f'В целой сумме {amount_text(x)} {c} повторяется цифровой узор.')
             if t['has_clock'] and t['dt'].hour<5 and (idx<5 or sum(p['has_clock'] and p['dt'].hour<5 for p in ts[:idx])/idx<.25):
-                add(t,'night','Операция совершена в ночное время, необычное для наблюдаемой истории.')
+                context=f'Предыдущих исходящих операций: {idx}; истории недостаточно для устойчивого профиля.' if idx<5 else f'Из {idx} предыдущих исходящих операций ночных: {sum(p["has_clock"] and p["dt"].hour<5 for p in ts[:idx])}.'
+                add(t,'night',f'Время операции: {t["dt"]:%H:%M}. {context}')
             if last and t['dt']-last['dt']>=timedelta(days=14) and idx>=3:
-                add(t,'dormant','После длительного перерыва счёт возобновил исходящие переводы.')
+                add(t,'dormant',f'Счёт возобновил исходящие переводы после перерыва в {(t["dt"]-last["dt"]).days} дн.')
             if idx>=8 and not recipients[t['recipient']]:
                 old=Counter(p['recipient'] for p in ts[:idx-3])
                 recent=ts[idx-3:idx+1]
@@ -192,7 +261,8 @@ def analyze(raw, mapping=None, use_ml=True):
             if g:
                 total=sum(geo_counts.values())
                 if total>=5 and not geo_counts[g] and max(geo_counts.values())/total>=.65:
-                    add(t,'geo','Получатель из нового региона/страны; ранее преобладала другая география.')
+                    old_geo, old_count=geo_counts.most_common(1)[0]
+                    add(t,'geo',f'Новый регион/страна: {t["geo"]}. Ранее {old_count} из {total} операций с географией были направлены в {old_geo}.')
                 geo_counts[g]+=1
             last=t; recipients[t['recipient']]+=1; previous.append(x)
         # Sustained weekend-only behavior spanning more than one weekend.
@@ -214,7 +284,7 @@ def analyze(raw, mapping=None, use_ml=True):
             if i-left+1>=4:
                 g=[q for q in ts[left:i+1] if q['has_clock']]
                 if len(g)>=4:
-                    for q in g: add(q,'burst','Несколько исходящих операций в коротком интервале.',g)
+                    for q in g: add(q,'burst',f'За {(g[-1]["dt"]-g[0]["dt"]).total_seconds()/60:.1f} мин. зафиксировано {len(g)} исходящих операций.',g)
     for a,ts in incoming.items():
         # Many distinct senders in a rolling day.
         left=0; counts=Counter()
@@ -226,7 +296,7 @@ def analyze(raw, mapping=None, use_ml=True):
                 left+=1
             if len(counts)>=5:
                 group=ts[left:i+1]
-                for q in group: add(q,'fanin','За короткий период счёт получает операции от множества отправителей.',group)
+                for q in group: add(q,'fanin',f'В наблюдаемом окне до 24 часов получено {len(group)} операций от {len(counts)} разных отправителей.',group)
     # Matched chronological flows, not proof of tracing particular funds.
     outgoing_times={a:[t['dt'] for t in ts] for a,ts in outgoing.items()}
     def next_txs(t, hours=1):
@@ -284,8 +354,8 @@ def analyze(raw, mapping=None, use_ml=True):
     for a,b in edges:
         common=neighbors[a]&neighbors[b]
         if len(common)>=2 and a!=b:
-            for t in edges[a,b]: add(t,'cluster','Счета входят в группу с несколькими общими соседями.')
-    # Optional independent statistical signal, trained only on numeric features, no fraud labels.
+            for t in edges[a,b]: add(t,'cluster',f'У отправителя и получателя {len(common)} общих соседей в графе переводов.')
+    # Optional statistical signal, including rule count, trained without fraud labels.
     ml_status='Отключён'
     if use_ml and len(rows)>=50:
         try:
@@ -295,8 +365,14 @@ def analyze(raw, mapping=None, use_ml=True):
                        len(neighbors[t['sender']]),len(neighbors[t['recipient']]),len(t['signals'])] for t in rows]
             model=IsolationForest(n_estimators=100,contamination=.05,random_state=42,n_jobs=1)
             labels=model.fit_predict(features)
-            for t,label in zip(rows,labels):
-                if label<0:add(t,'ml','Модель выделила нетипичное сочетание числовых признаков; это не вероятность мошенничества.')
+            explanations=explain_ml(model,features,labels)
+            for t,label,explanation in zip(rows,labels,explanations):
+                t['ml_explanation']=explanation
+                if label<0:
+                    top=[f['name'].lower() for f in explanation['features'] if f['delta']>1e-8][:2]
+                    detail=('При замене отдельных признаков на типичные для файла оценка аномальности снизилась: '+', '.join(top)+'.'
+                            if top else 'Модель выделила сочетание признаков; отдельные замены на типичные значения не выявили убедительного объяснения.')
+                    add(t,'ml',detail)
             ml_status='Активен · Isolation Forest'
         except ImportError: ml_status='Недоступен: установите scikit-learn'
     elif use_ml: ml_status='Недостаточно строк для ML (нужно 50)'
@@ -306,14 +382,17 @@ def analyze(raw, mapping=None, use_ml=True):
         ordered_codes=sorted(t['signals'],key=lambda k:(-RULES[k][1],k))
         for code in ordered_codes:
             cat,weight,_=RULES[code];groups[cat]+=weight;hits[code]+=1
-        capped={cat:min(CAPS[cat],groups[cat]) for cat in GROUPS}
-        score=min(100,sum(capped.values()))
+        breakdown=score_breakdown(groups)
+        capped={c['id']:c['applied'] for c in breakdown['categories']}
+        score=breakdown['score']
         # All active rules retained; concise explanations limited to three.
         public={k:t[k] for k in ('id','sender','recipient','amount','currency','geo','status','type')}
         public.update(time=t['dt'].isoformat(sep=' '),score=score,level=level(score),
                       reasons=[t['signals'][k] for k in ordered_codes[:3]] or ['Выраженных аномалий по доступным данным не обнаружено.'],
                       signals=ordered_codes,details={k:t['signals'][k] for k in ordered_codes},categories=capped,
-                      related=sorted(t['links']))
+                      related=sorted(t['links']),score_breakdown=breakdown,
+                      ml_explanation=t.get('ml_explanation',{'status':'unavailable','note':ml_status}),
+                      has_clock=t['has_clock'])
         out.append(public);by_id[t['id']]=public
     accounts=[]
     for a,ts in activity.items():
@@ -323,7 +402,7 @@ def analyze(raw, mapping=None, use_ml=True):
         codes=[k for k,_ in counts.most_common()]
         accounts.append({'id':a,'score':score,'level':level(score),'incoming':len(incoming.get(a,[])),
                          'outgoing':len(outgoing.get(a,[])),'count':len(ts),'signals':codes,
-                         'reasons':ranked[0]['reasons'],'categories':{c:max(t['categories'][c] for t in ranked) for c in GROUPS}})
+                         'reasons':ranked[0]['reasons'],'top_transaction_id':ranked[0]['id'],'categories':{c:max(t['categories'][c] for t in ranked) for c in GROUPS}})
     accounts.sort(key=lambda a:(-a['score'],a['id']))
     chains.sort(key=lambda c:(0 if c['kind']=='cycle' else 1 if c['kind']=='chain' else 2, -max(by_id[i]['score'] for i in c['ids']),c['start']))
     rule_list=[]
@@ -349,7 +428,7 @@ def analyze(raw, mapping=None, use_ml=True):
                 'Ретроспективный анализ: часть признаков учитывает весь загруженный период.',
                 'Risk Score — приоритет проверки, не вероятность мошенничества.',
                 'Время берётся из CSV без пересчёта часового пояса. При смешанных часовых поясах предварительно приведите даты к единому локальному времени.',
-                'Для строк без времени суток ночные и быстрые транзитные признаки неприменимы.',
+                'Для строк без времени суток ночные и быстрые транзитные признаки неприменимы; ML использует технический час 00.',
                 'Оценка счёта — максимальный Risk Score связанных операций.']}
 
 def demo_csv():
