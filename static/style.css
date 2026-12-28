@@ -98,3 +98,40 @@
 .live-source-flow>span{color:#8e79f4}
 @media(max-width:1050px){.live-layout{grid-template-columns:1fr}}
 @media(max-width:600px){.live-settings,.live-buttons{width:100%}.live-settings label{flex:1}.live-source-flow{flex-direction:column;align-items:stretch}.live-source-flow>span{text-align:center;transform:rotate(90deg)}}
+
+/* ORBITRACE: compact, readable financial workspace */
+:root{--bg:#0a1220;--sidebar:#0e1929;--panel:#142235;--panel2:#182a40;--line:#2a3c51;--text:#f2f6fc;--muted:#a4b5cb;--accent:#78d9e6;--accent2:#147b93;--green:#5ce0bd;--yellow:#f3c477;--red:#ff8198}
+.sidebar{padding:24px 14px 18px;overflow-y:auto}
+.brand{gap:11px;margin:0 5px 26px}
+.orbit-logo{width:44px;height:44px;flex:none}
+.brand b{font-size:24px;letter-spacing:-1.5px;font-weight:800}
+.brand b span{color:#6ed9d9}
+.brand small{font-size:8px;letter-spacing:.8px;margin-top:5px}
+.nav-label{color:#9bacbe;padding:0 10px 5px;letter-spacing:.85px}
+.nav-section{margin-top:13px}
+nav button{white-space:normal;line-height:1.3;min-height:42px;padding:9px 10px;font-size:13px}
+nav button.active{background:#1b3d50;border-color:#306175;color:#b9f1f6}
+nav button:hover{background:#1b2e42}
+.topbar{background:#0e1929;position:sticky;top:0;z-index:6}
+.card,.rule-card{box-shadow:0 6px 20px #0002}
+.page-head{margin-bottom:22px}
+.button.primary{background:#16788a;color:white;border-color:#2e94a5}
+.button.primary:hover{background:#1b91a4}
+.rule-progress span,.category-row .riskbar span,.live-progress span{background:#4dbdce}
+.ruleline b{color:#9fe5ea}
+.text-button{color:#9ce4eb}
+.field,.reason-card,.score-equation>div,.review-stat-grid>div,.live-source-flow>div{background:#0d1a2a}
+thead{background:#0d1a2a;color:#9db0c8}
+td{font-size:13px}
+td.id,.account-chip,.queue-item b{overflow-wrap:anywhere;word-break:break-word}
+.account-chip{max-width:100%;white-space:normal}
+.queue-item{min-width:0}.queue-item>span:first-child{min-width:0;overflow-wrap:anywhere}
+.quality-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:15px 0}
+.quality-controls label{display:flex;gap:8px;align-items:center}
+.quality-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin:16px 0}
+.quality-metric{padding:14px;border:1px solid var(--line);border-radius:10px;background:#0d1a2a}
+.quality-metric strong{display:block;font-size:23px;margin-top:4px;font-variant-numeric:tabular-nums}
+.confusion{margin:14px 0}.confusion td{font-weight:600}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#validation-file:focus-visible{outline:2px solid var(--accent)}
+.privacy{margin-top:22px}
+@media(max-width:800px){.topbar{position:static}.brand{margin-bottom:20px}.sidebar{width:248px}.top-left{min-width:0}.top-left strong{font-size:12px}.invest-grid{grid-template-columns:1fr}.quality-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

@@ -1,4 +1,4 @@
-"""TRACE Detective: explainable, retrospective anomaly triage for CSV data.
+"""ORBITRACE: explainable, retrospective anomaly triage for CSV data.
 Educational prototype; not a fraud classifier or a decision to block a payment.
 """
 from collections import defaultdict, Counter
@@ -155,7 +155,7 @@ ML_SEED = 42
 ML_MIN_ROWS = 50
 
 ML_FEATURES = (
-    ('amount_ratio','Сумма относительно личного профиля (или медианы валюты)'),
+    ('amount_ratio','Сумма относительно личного профиля (1 при недостатке истории)'),
     ('hour','Час операции'), ('weekday','День недели'),
     ('sender_count','Исходящие операции отправителя'),
     ('recipient_count','Входящие операции получателя'),
@@ -175,7 +175,7 @@ def amount_profiles(ordered, amounts):
 
     Ignore zero amounts in baselines. Rows with identical timestamps (including
     date-only rows on the same day) are assessed before any of them are inserted.
-    A global currency median is used only when neither personal profile exists.
+    A global currency median is displayed only when neither personal profile exists; scoring uses a neutral amount ratio.
     It is a retrospective reference, not evidence of a customer's usual behavior.
     """
     currency_median = {c:median(positive) if positive else None
@@ -202,9 +202,11 @@ def amount_profiles(ordered, amounts):
             else:
                 baseline=currency_median[c]
                 source='currency' if baseline is not None else 'unavailable'
-                ratio=x/max(AMOUNT_DENOMINATOR_FLOOR,baseline) if baseline is not None else 1.0
+                ratio=1.0  # Missing personal history is neutral for scoring and ML.
             t['amount_context']={'sender':sender,'recipient':recipient,'source':source,
                                  'baseline':baseline,'ratio':ratio,
+                                 'confidence':'established' if available else 'insufficient',
+                                 'reference_ratio':x/max(AMOUNT_DENOMINATOR_FLOOR,baseline) if baseline is not None else None,
                                  'min_history':AMOUNT_PROFILE_MIN,
                                  'large_threshold':AMOUNT_LARGE_RATIO,
                                  'denominator_floor':AMOUNT_DENOMINATOR_FLOOR}
@@ -308,12 +310,9 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
         for idx,t in enumerate(ts):
             c=t['currency']; x=t['amount']; context=t['amount_context']
             source=context['source']; baseline=context['baseline']; ratio=context['ratio']
-            if baseline is not None and ratio>=AMOUNT_LARGE_RATIO:
-                if source=='currency':
-                    reference='положительных операций в той же валюте за весь CSV; личной истории недостаточно'
-                else:
-                    direction='исходящих переводов отправителя' if source=='sender' else 'входящих переводов получателя'
-                    reference=f'{context[source]["count"]} предыдущих {direction} в той же валюте'
+            if source in ('sender','recipient') and baseline is not None and ratio>=AMOUNT_LARGE_RATIO:
+                direction='исходящих переводов отправителя' if source=='sender' else 'входящих переводов получателя'
+                reference=f'{context[source]["count"]} предыдущих {direction} в той же валюте'
                 add(t,'large',f'Сумма {amount_text(x)} {c}; медиана ({reference}) — {amount_text(baseline)} {c}. Отношение: {ratio:.1f} раза (порог {AMOUNT_LARGE_RATIO}×; знаменатель не ниже {AMOUNT_DENOMINATOR_FLOOR}).')
             # Low-strength numeric pattern; never sufficient alone.
             if x>0 and any(0.96*q<=x<q for q in (10000,50000,100000,500000,1000000)):
@@ -541,7 +540,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
                          'contamination':contamination,'n_estimators':ML_ESTIMATORS,
                          'random_state':ML_SEED,'min_rows':ML_MIN_ROWS,'max_samples':'auto',
                          'features':[{'id':key,'name':name} for key,name in ML_FEATURES],
-                         'feature_version':'personal_amount_v2',
+                         'feature_version':'personal_amount_v3',
                          'amount_profile':{'min_history':AMOUNT_PROFILE_MIN,'large_threshold':AMOUNT_LARGE_RATIO,
                                            'denominator_floor':AMOUNT_DENOMINATOR_FLOOR},
                          'flagged_count':hits['ml'],'max_points':RULES['ml'][1]},
@@ -550,7 +549,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
             'days':sorted(days.items()),'weekdays':[weekdays[i] for i in range(7)],'chains':len(chains),
             'from':global_start.date().isoformat(),'to':global_end.date().isoformat()},'notes':[
                 'Ретроспективный анализ: часть признаков учитывает весь загруженный период.',
-                'Сумма сравнивается с медианами строго предыдущих положительных исходящих переводов отправителя и входящих получателя в той же валюте (минимум 3). При двух профилях берётся большее отношение; общая медиана используется только при отсутствии обоих профилей.',
+                'Сумма сравнивается с медианами строго предыдущих положительных исходящих переводов отправителя и входящих получателя в той же валюте (минимум 3). При двух профилях берётся большее отношение; при отсутствии обоих профилей сумма не добавляет баллы и её ML-отношение равно 1; общая медиана показывается только для контекста. Остальные признаки действуют.',
                 'Risk Score — приоритет проверки, не вероятность мошенничества.',
                 'Время берётся из CSV без пересчёта часового пояса. При смешанных часовых поясах предварительно приведите даты к единому локальному времени.',
                 'Для строк без времени суток ночные и быстрые транзитные признаки неприменимы; ML использует технический час 00.',

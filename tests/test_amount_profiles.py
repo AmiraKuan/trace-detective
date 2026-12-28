@@ -82,7 +82,12 @@ class AmountProfileTests(unittest.TestCase):
         result=analyze(raw,ml_sensitivity='standard')
         data={t['id']:t for t in result['transactions']}
         self.assertEqual(len(data),279)
-        self.assertEqual(result['ml_config']['feature_version'],'personal_amount_v2')
+        self.assertEqual(result['ml_config']['feature_version'],'personal_amount_v3')
+        for i in range(3):
+            t=data[f'A30-{i}']
+            self.assertEqual(t['amount_context']['confidence'],'insufficient')
+            self.assertEqual(t['amount_context']['ratio'],1)
+            self.assertNotIn('large',t['signals'])
         for i in range(3,8):
             t=data[f'A30-{i}']
             self.assertEqual(t['amount_context']['source'],'sender')

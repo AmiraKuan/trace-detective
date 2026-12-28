@@ -1,0 +1,17 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),{execFileSync}=require('node:child_process');
+const root=path.resolve(__dirname,'..');
+const result=JSON.parse(execFileSync('python',['-c','import json; from engine import analyze,demo_csv; print(json.dumps(analyze(demo_csv(),use_ml=False)))'],{cwd:root,encoding:'utf8',maxBuffer:20*1024*1024}));
+const stub={addEventListener(){},classList:{add(){},remove(){},toggle(){}},textContent:''};
+const context=vm.createContext({result,document:{querySelectorAll(){return []},querySelector(){return stub},addEventListener(){}},localStorage:{getItem(){return null},setItem(){},removeItem(){}},console});
+for(const file of ['privacy.js','app.js'])vm.runInContext(fs.readFileSync(path.join(root,'static',file),'utf8').replace(/\nloadDemo\(\);\s*$/,''),context);
+const run=code=>vm.runInContext(code,context);
+run('data=result;txMap=new Map(data.transactions.map(t=>[t.id,t]));rulesMap=new Map(data.rules.map(r=>[r.id,r]));sorted=[...data.transactions].sort((a,b)=>b.score-a.score);loadReviews()');
+assert.equal(run('confusion([[90,1],[80,0],[10,0],[20,1]],70).f1'),.5);
+assert.equal(run('confusion([[0,0]],70).precision'),null);
+assert.equal(run('parseValidation("TRANSACTION_ID,LABEL\\nT000001,1\\nT000002,0").size'),2);
+assert.throws(()=>run('parseValidation("TRANSACTION_ID,LABEL\\nT000001,2")'));
+assert.throws(()=>run('parseValidation("TRANSACTION_ID,LABEL\\nUNKNOWN,0")'));
+run('validationLabels=parseValidation("TRANSACTION_ID,LABEL\\nT000001,1\\nT000002,0");validationName="test.csv"');
+assert(run('quality().includes("False Positive Rate")'));
+assert(run('quality().includes("2 из 1000")'));
+console.log('Quality evaluation: exact matching, confusion matrix, undefined metrics and rendering passed.');

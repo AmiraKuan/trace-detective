@@ -1,12 +1,13 @@
-import io,json,unittest,subprocess
+import io,json,unittest,subprocess,os,base64
+from unittest.mock import patch
 from pathlib import Path
 from wsgiref.util import setup_testing_defaults
 from app import app
 from engine import demo_csv
 
-def call(path,method='GET',payload=None,query=''):
+def call(path,method='GET',payload=None,query='',auth=''):
     env={};setup_testing_defaults(env)
-    env['PATH_INFO']=path;env['REQUEST_METHOD']=method;env['QUERY_STRING']=query
+    env['HTTP_AUTHORIZATION']=auth;env['PATH_INFO']=path;env['REQUEST_METHOD']=method;env['QUERY_STRING']=query
     raw=json.dumps(payload).encode('utf-8') if payload is not None else b''
     env['CONTENT_TYPE']='application/json';env['CONTENT_LENGTH']=str(len(raw));env['wsgi.input']=io.BytesIO(raw)
     seen={}
@@ -20,6 +21,14 @@ class ApiTest(unittest.TestCase):
     def test_static(self):
         for path in ['/', '/static/app.js','/static/style.css','/health','/demo.csv']:
             self.assertEqual(call(path)['status'],'200 OK')
+    def test_optional_auth(self):
+        with patch.dict(os.environ,{'ORBITRACE_ANALYST_USER':'tester','ORBITRACE_ANALYST_PASSWORD':'long-test-password-123'}):
+            self.assertEqual(call('/')['status'],'401 Unauthorized')
+            self.assertEqual(call('/api/demo')['status'],'401 Unauthorized')
+            self.assertEqual(call('/health')['status'],'200 OK')
+            token='Basic '+base64.b64encode(b'tester:long-test-password-123').decode()
+            self.assertEqual(call('/',auth=token)['status'],'200 OK')
+        self.assertEqual(call('/static/orbit-logo.svg')['status'],'200 OK')
     def test_upload(self):
         r=call('/api/analyze','POST',{'csv':protected(demo_csv()),'ml':False})
         self.assertEqual(r['status'],'200 OK')

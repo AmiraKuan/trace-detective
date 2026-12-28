@@ -2,7 +2,8 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TRACE Detective — анализ финансовых операций</title>
+<title>ORBITRACE — анализ финансовых операций</title>
+<link rel="icon" href="/static/orbit-logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
 <script defer src="/static/privacy.js"></script>
 <script defer src="/static/live.js"></script>
@@ -11,18 +12,21 @@
 <body>
 <div class="shell">
 <aside class="sidebar" id="sidebar">
-  <a class="brand" href="#overview"><span class="mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 9h18M16 9v15M7 24l9-7 9 7" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/><circle cx="7" cy="9" r="2" fill="currentColor"/><circle cx="25" cy="9" r="2" fill="currentColor"/><circle cx="7" cy="24" r="2" fill="currentColor"/><circle cx="25" cy="24" r="2" fill="currentColor"/></svg></span><span><b>TRACE<span class="brand-dot">.</span></b><small>DETECTIVE</small></span></a>
-  <div class="nav-label">РАБОЧАЯ ОБЛАСТЬ</div>
+  <a class="brand" href="#overview" aria-label="ORBITRACE — обзор"><img class="orbit-logo" src="/static/orbit-logo.svg" alt="" width="44" height="44"><span><b>orbi<span>trace</span></b><small>FINANCIAL INTELLIGENCE</small></span></a>
+  <div class="nav-label">МОНИТОРИНГ</div>
   <nav id="nav">
     <button data-page="overview" class="active"><span class="navicon" data-icon="dashboard"></span>Обзор</button>
-    <button data-page="live"><span class="navicon" data-icon="clock"></span>Live Monitoring</button>
+    <button data-page="live"><span class="navicon" data-icon="clock"></span>Мониторинг в реальном времени</button>
     <button data-page="transactions"><span class="navicon" data-icon="transactions"></span>Транзакции<span class="nav-count" id="risk-count">—</span></button>
+    <div class="nav-label nav-section">РАССЛЕДОВАНИЯ</div>
     <button data-page="accounts"><span class="navicon" data-icon="accounts"></span>Счета</button>
     <button data-page="investigation"><span class="navicon" data-icon="investigation"></span>Расследования</button>
     <button data-page="network"><span class="navicon" data-icon="network"></span>Граф связей</button>
+    <div class="nav-label nav-section">МОДЕЛЬ И ОТЧЁТЫ</div>
+    <button data-page="quality"><span class="navicon" data-icon="shield"></span>Качество модели</button>
     <button data-page="reports"><span class="navicon" data-icon="reports"></span>Правила и экспорт</button>
   </nav>
-  <div class="sidebar-bottom"><div class="privacy"><span class="status-dot"></span><div><strong>Защищённая сессия</strong><small>Псевдонимизация<br>до отправки</small></div></div><div class="version">TRACE Lite · QUATATHON</div></div>
+  <div class="sidebar-bottom"><div class="privacy"><span class="status-dot"></span><div><strong>Псевдонимизация включена</strong><small>Локальное сопоставление ID</small></div></div><div class="version">ORBITRACE · QUATATHON</div></div>
 </aside>
 <div class="workspace">
 <header class="topbar">
@@ -30,7 +34,7 @@
   <div class="top-actions"><span class="source" id="source"><span class="status-dot"></span> Демо-данные</span><button class="button secondary compact" id="clear-session">Очистить сессию</button><button class="button primary compact" id="upload"><span data-icon="upload"></span> Загрузить CSV</button></div>
 </header>
 <main id="main" tabindex="-1"><div class="loading"><div class="spinner"></div>Анализируем демонстрационные данные…</div></main>
-<footer>TRACE Detective · инструмент приоритизации ручной проверки. Решение всегда принимает аналитик.</footer>
+<footer>ORBITRACE · инструмент приоритизации ручной проверки. Решение всегда принимает аналитик.</footer>
 </div>
 </div>
 <dialog id="upload-dialog">
@@ -47,7 +51,7 @@
     <summary>Как рассчитывается Risk Score?</summary>
     <ol class="method-steps">
       <li><b>Правила:</b> система проверяет доступные финансовые, временные, поведенческие и сетевые признаки. Сработавшие правила добавляют фиксированные баллы. Крупная сумма сравнивается с персональной историей исходящих и входящих операций в той же валюте.</li>
-      <li><b>Isolation Forest:</b> модель без разметки выделяет статистически необычные сочетания 8 признаков объединённого набора CSV. Сумма оценивается относительно доступных личных профилей; при недостатке обоих используется общая медиана валюты. Дополнительный сигнал даёт до 10 баллов.</li>
+      <li><b>Isolation Forest:</b> модель без разметки выделяет статистически необычные сочетания 8 признаков объединённого набора CSV. Сумма оценивается относительно доступных личных профилей; при недостатке обоих ML использует нейтральное отношение 1, а общая медиана служит только ориентиром. Дополнительный сигнал даёт до 10 баллов.</li>
       <li><b>Итог:</b> применяются лимиты категорий и общий предел 100. В расследовании доступны точный расчёт, оценка без ML и проверка чувствительности признаков.</li>
     </ol>
     <p class="chart-note">Risk Score — приоритет ручной проверки, а не вероятность мошенничества.</p>

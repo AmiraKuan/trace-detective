@@ -24,11 +24,11 @@ const icons={
 const icon=k=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(icons[k]||icons.info)+'</svg>';
 const sym=k=>'<span class="navicon">'+icon(k)+'</span>';
 document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));
-const titles={overview:'Обзор',live:'Live Monitoring',transactions:'Транзакции',accounts:'Счета',investigation:'Расследования',network:'Граф связей',reports:'Правила и экспорт'};
+const titles={overview:'Обзор',live:'Live Monitoring',transactions:'Транзакции',accounts:'Счета',investigation:'Расследования',network:'Граф связей',reports:'Правила и экспорт',quality:'Качество модели'};
 const labels={high:'Высокий',medium:'Средний',low:'Низкий'};
 const chainLabels={cycle:'Замкнутый цикл',chain:'Цепочка посредников',transit:'Транзитная связь',refund:'После возврата'};
 let data=null, txMap=new Map, accountMap=new Map, rulesMap=new Map, sorted=[], sourceName='Демо-данные', isDemo=true;
-let page='overview', selected='', graphCenter='', depth=2, chainIndex=-1, zoom=1, graphOffset=[0,0], reviewRecords=new Map(), reviewStorageOK=true, feedbackModel=null;
+let page='overview', selected='', graphCenter='', depth=2, chainIndex=-1, zoom=1, graphOffset=[0,0], reviewRecords=new Map(), reviewAudit=[], reviewStorageOK=true, feedbackModel=null;
 let filters={txSearch:'',risk:'all',rule:'all',sort:'score',txPage:1,accSearch:'',accRisk:'all',accPage:1,queueSearch:'',queuePage:1,review:'all',queueReview:'pending'};
 const pageSize=20;
 let originalIds=new Map();
@@ -43,7 +43,7 @@ const notice=(txt)=>'<div class="notice">'+sym('info')+'<span>'+txt+'</span></di
 const dlBtn=()=>btn(sym('download')+' results.csv','export','','primary');
 function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove('show'),3500)}
 function setData(result,name,demo,targetPage='overview'){
- data=result;sourceName=name;isDemo=demo;if(demo)batchSummary=null;
+ data=result;reviewAudit=[];validationLabels=new Map();validationName="";sourceName=name;isDemo=demo;if(demo)batchSummary=null;
  txMap=new Map(data.transactions.map(t=>[t.id,t]));accountMap=new Map(data.accounts.map(a=>[a.id,a]));
  rulesMap=new Map(data.rules.map(r=>[r.id,r]));sorted=[...data.transactions].sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id));
  selected=sorted[0]?.id||'';graphCenter=data.accounts[0]?.id||'';chainIndex=-1;loadReviews();feedbackModel=null;zoom=1;graphOffset=[0,0];
@@ -78,12 +78,12 @@ async function loadDemo(){
 function navigate(p){
  if(!titles[p])p='overview';if(page==='live'&&p!=='live'&&typeof liveStop==='function')liveStop(false);page=p;
  if(location.hash!=='#'+p)history.replaceState(null,'','#'+p);
- document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));
+ document.querySelectorAll('#nav button').forEach(b=>{b.classList.toggle('active',b.dataset.page===p);if(b.dataset.page===p)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});
  $('#breadcrumb').textContent=titles[p];$('#sidebar').classList.remove('open');
  const displaySource=p==='live'?'Симуляция · не банк':sourceName;$('#source').innerHTML='<span class="status-dot"></span> '+esc(displaySource);$('#source').title=displaySource;$('#source').classList.toggle('real',p!=='live'&&!isDemo);
  render();window.scrollTo(0,0)
 }
-function render(){if(page==='live'&&typeof renderLive==='function'){renderLive();return}if(!data)return; const views={overview,transactions,accounts,investigation,network,reports};$('#main').innerHTML=views[page]();if(page==='transactions')renderTransactions();if(page==='accounts')renderAccounts();if(page==='network')renderGraph();if(page==='investigation')renderQueue()}
+function render(){if(page==='live'&&typeof renderLive==='function'){renderLive();return}if(!data)return; const views={overview,transactions,accounts,investigation,network,reports,quality};$('#main').innerHTML=views[page]();if(page==='transactions')renderTransactions();if(page==='accounts')renderAccounts();if(page==='network')renderGraph();if(page==='investigation')renderQueue()}
 function metric(title,value,ico,cls='',sub=''){return '<div class="card metric '+cls+'"><div class="metric-icon">'+sym(ico)+'</div><strong>'+value+'</strong><small>'+title+'</small>'+(sub?'<span class="corner">'+sub+'</span>':'')+'</div>'}
 function donut(){
  const total=data.stats.count, levels=data.stats.levels;let offset=0;
@@ -104,7 +104,7 @@ function overview(){
  const st=data.stats,total=Object.entries(st.totals).map(([c,v])=>cash(v,c)).join(' · ');
  return header('Обзор операций','Период наблюдения: '+esc(st.from)+' — '+esc(st.to),dlBtn())+
  (isDemo?notice(sourceName.startsWith('Live Monitoring')?'Синтетический снимок Live Monitoring: история и полученные события. Не для сдачи на конкурс.':'Демонстрационный набор: 1000 искусственных транзакций. Для конкурса загрузите файл организаторов.'):notice('Анализ завершён: <b>'+esc(sourceName)+'</b>.'+(batchSummary?' Файлов: '+batchSummary.files+' · исходных строк: '+nfmt(batchSummary.total)+' · удалено совпадающих дублей: '+nfmt(batchSummary.duplicates)+'.':'')+' Риск — приоритет ручной проверки, а не вердикт о мошенничестве.'))+
- '<div class="model-strip"><div><b>Модель риска</b><span>'+esc(data.ml_status)+(data.ml_config.active?' · '+esc(data.ml_config.mode_name)+' чувствительность · '+data.ml_config.flagged_count+' ML-сигналов':'')+'</span></div>'+btn('Как рассчитывается риск?','page','reports','ghost')+'</div>'+
+ '<div class="model-strip"><div><b>Модель риска</b><span>'+esc(data.ml_status)+(data.ml_config.active?' · '+esc(data.ml_config.mode_name)+' чувствительность · '+data.ml_config.flagged_count+' ML-сигналов':'')+'</span></div>'+btn('Как рассчитывается риск?','page','reports','ghost')+btn('Проверить качество','page','quality','ghost')+'</div>'+
  '<div class="grid4">'+metric('Всего транзакций',nfmt(st.count),'transactions')+metric('Счетов',nfmt(st.accounts),'accounts')+metric('Общая сумма',total,'money')+metric('Высокий риск',nfmt(st.levels.high||0),'warning','red',nfmt((st.levels.high||0)/st.count*100)+'%')+'</div>'+
  '<div class="grid-main"><section class="card"><div class="card-head"><div><h2>Активность операций</h2><p class="muted">Количество переводов за период</p></div>'+sym('clock')+'</div>'+activityChart()+'</section><section class="card"><div class="card-head"><div><h2>Уровни риска</h2><p class="muted">Распределение всех операций</p></div></div>'+donut()+'</section></div>'+
  '<div class="grid-main"><div class="card"><div class="card-head"><div><h2>Требуют внимания</h2><p class="muted">Приоритетные операции</p></div>'+btn('Все операции '+sym('arrow'),'page','transactions','ghost')+'</div>'+
@@ -114,16 +114,16 @@ function overview(){
 function riskSelect(id,value){return '<select class="field" id="'+id+'" aria-label="Фильтр риска"><option value="all">Все уровни</option>'+Object.keys(labels).map(k=>'<option value="'+k+'" '+(value===k?'selected':'')+'>'+labels[k]+' риск</option>').join('')+'</select>'}
 function transactions(){
  return header('Транзакции','Поиск, фильтрация и проверка каждой операции.',dlBtn())+
- '<section class="card table-card"><div class="table-header"><div class="filters"><input class="field search" id="tx-search" placeholder="ID, отправитель, получатель" value="'+esc(filters.txSearch)+'" aria-label="Поиск транзакций">'+riskSelect('tx-risk',filters.risk)+reviewFilter('tx-review',filters.review)+
+ '<section class="card table-card"><div class="table-header"><div class="filters"><input class="field search" id="tx-search" placeholder="ID (в т.ч. исходный), счёт" value="'+esc(filters.txSearch)+'" aria-label="Поиск транзакций">'+riskSelect('tx-risk',filters.risk)+reviewFilter('tx-review',filters.review)+
  '<select class="field" id="tx-rule" aria-label="Признак"><option value="all">Все признаки</option>'+data.rules.map(r=>'<option value="'+r.id+'" '+(filters.rule===r.id?'selected':'')+'>'+esc(r.name)+'</option>').join('')+'</select><select class="field" id="tx-sort" aria-label="Сортировка"><option value="score">Риск ↓</option><option value="scoreAsc" '+(filters.sort==='scoreAsc'?'selected':'')+'>Риск ↑</option><option value="time" '+(filters.sort==='time'?'selected':'')+'>Новые сначала</option><option value="amount" '+(filters.sort==='amount'?'selected':'')+'>Сумма ↓</option></select></div></div><div id="tx-table"></div></section>'
 }
 function pagination(total,current,type){return '<div class="table-footer"><span class="muted">Показано '+(total?((current-1)*pageSize+1)+'–'+Math.min(current*pageSize,total):'0')+' из '+total+'</span><div class="pagination"><button class="button ghost compact" data-action="'+type+'-prev" '+(current<=1?'disabled':'')+'>←</button><span>'+current+' / '+Math.max(1,Math.ceil(total/pageSize))+'</span><button class="button ghost compact" data-action="'+type+'-next" '+(current*pageSize>=total?'disabled':'')+'>→</button></div></div>'}
 function renderTransactions(){
- let q=filters.txSearch.toLowerCase(),arr=sorted.filter(t=>(filters.risk==='all'||t.level===filters.risk)&&(filters.rule==='all'||t.signals.includes(filters.rule))&&reviewMatches(t,filters.review)&&[t.id,t.sender,t.recipient,t.geo].some(x=>x.toLowerCase().includes(q)));
+ let q=filters.txSearch.toLowerCase(),arr=sorted.filter(t=>(filters.risk==='all'||t.level===filters.risk)&&(filters.rule==='all'||t.signals.includes(filters.rule))&&reviewMatches(t,filters.review)&&[t.id,t.sender,t.recipient,t.geo,originalIds.get(t.id)||''].some(x=>x.toLowerCase().includes(q)));
  if(filters.sort==='scoreAsc')arr.sort((a,b)=>a.score-b.score);if(filters.sort==='time')arr.sort((a,b)=>b.time.localeCompare(a.time));if(filters.sort==='amount')arr.sort((a,b)=>b.amount-a.amount);
  filters.txPage=Math.min(filters.txPage,Math.max(1,Math.ceil(arr.length/pageSize)));
  $('#tx-table').innerHTML='<div class="table-scroll"><table><thead><tr><th>ID / время</th><th>Отправитель</th><th>Получатель</th><th>Сумма</th><th>Риск</th><th>Правила + ML</th><th>Причины</th><th>Решение</th><th></th></tr></thead><tbody>'+
- arr.slice((filters.txPage-1)*pageSize,filters.txPage*pageSize).map(t=>'<tr><td class="id">'+esc(t.id)+'<br><small>'+esc(t.time)+'</small></td><td>'+accountChip(t.sender)+'</td><td>'+accountChip(t.recipient)+'</td><td class="amount">'+cash(t.amount,t.currency)+'</td><td>'+risk(t.score,t.level)+bar(t.score,t.level)+'</td><td class="risk-components"><b>'+t.score_breakdown.rules_only+'</b> <span class="ml-points">+'+t.score_breakdown.ml_effect+'</span><small>'+ (t.ml_explanation.status==='flagged'?'ML-аномалия':t.ml_explanation.status==='unavailable'?'ML не применён':'Нет ML-сигнала')+'</small></td><td class="reasons">'+esc(t.reasons[0])+(t.reasons.length>1?' <small>+'+(t.reasons.length-1)+'</small>':'')+'</td><td>'+reviewBadge(t.id)+'</td><td>'+btn('Подробнее','investigate',t.id,'ghost')+'</td></tr>').join('')+
+ arr.slice((filters.txPage-1)*pageSize,filters.txPage*pageSize).map(t=>'<tr><td class="id">'+esc(t.id)+'<br><small>'+esc(t.time)+'</small></td><td>'+accountChip(t.sender)+'</td><td>'+accountChip(t.recipient)+'</td><td class="amount">'+cash(t.amount,t.currency)+'</td><td>'+risk(t.score,t.level)+bar(t.score,t.level)+'</td><td class="risk-components"><b>'+t.score_breakdown.rules_only+'</b> <span class="ml-points">+'+t.score_breakdown.ml_effect+'</span><small>'+ (t.ml_explanation.status==='flagged'?'ML-аномалия':t.ml_explanation.status==='unavailable'?'ML не применён':'Нет ML-сигнала')+'</small></td><td class="reasons">'+esc(t.reasons[0])+(t.amount_context?.confidence==='insufficient'?'<br><span class="tag off">Мало истории суммы</span>':'')+(t.reasons.length>1?' <small>+'+(t.reasons.length-1)+'</small>':'')+'</td><td>'+reviewBadge(t.id)+'</td><td>'+btn('Подробнее','investigate',t.id,'ghost')+'</td></tr>').join('')+
  '</tbody></table>'+(!arr.length?'<div class="empty">Нет операций по заданным фильтрам.</div>':'')+'</div>'+pagination(arr.length,filters.txPage,'tx');
 }
 function accounts(){
@@ -165,7 +165,7 @@ function deltaText(delta){
  if(Math.abs(delta)<=1e-8)return '0';
  return (delta>0?'+':'−')+Math.abs(delta).toLocaleString('ru-RU',{maximumSignificantDigits:4});
 }
-const amountSourceLabels={sender:'Личный профиль отправителя (исходящие)',recipient:'Личный профиль получателя (входящие)',currency:'Общая медиана валюты',unavailable:'Нет положительных сумм для сравнения'};
+const amountSourceLabels={sender:'Личный профиль отправителя (исходящие)',recipient:'Личный профиль получателя (входящие)',currency:'Недостаточно истории · общий ориентир',unavailable:'Нет положительных сумм для сравнения'};
 function amountProfileRows(t){
  const a=t.amount_context;
  if(!a)return [];
@@ -178,9 +178,9 @@ function amountProfile(t){
  return '<section class="card explain-card"><div class="card-head"><h2>Персональный профиль суммы</h2><span class="tag '+(flagged?'custom':personal?'good':'off')+'">'+(flagged?'Сработало правило суммы':personal?'Нет сигнала крупной суммы':'Недостаточно личной истории')+'</span></div>'+
  '<div class="table-scroll"><table class="explain-table"><thead><tr><th>Профиль</th><th>Предыдущие операции</th><th>Медиана</th><th>Сумма / база</th></tr></thead><tbody>'+
  amountProfileRows(t).map(([label,p])=>'<tr><td>'+esc(label)+'</td><td>'+nfmt(p.count)+'</td><td>'+(p.median===null?'Мало данных':cash(p.median,t.currency))+'</td><td>'+(p.ratio===null?'—':nfmt(p.ratio)+'×')+'</td></tr>').join('')+'</tbody></table></div>'+
- '<div class="ml-score-line"><span>База сравнения: <b>'+esc(amountSourceLabels[a.source])+'</b></span><span>Отношение для правила и ML: <b>'+(available?nfmt(a.ratio)+'×':'нет базы')+'</b></span></div>'+
+ '<div class="ml-score-line"><span>База сравнения: <b>'+esc(amountSourceLabels[a.source])+'</b></span><span>Отношение для правила и ML: <b>'+(personal?nfmt(a.ratio)+'×':'1× (нейтрально)')+'</b></span></div>'+
  (available?'<p>Сумма операции: <b>'+cash(t.amount,t.currency)+'</b> · медиана: <b>'+cash(a.baseline,t.currency)+'</b> · порог правила: <b>'+a.large_threshold+'×</b>.</p>':'<p>Нет положительной базы: правило крупной суммы не применяется, для ML используется нейтральное отношение 1.</p>')+
- (!personal?'<p class="inline-notice">Недостаточно личной истории. Общая медиана валюты по файлу (когда доступна) — предварительный ориентир; большая сумма сама по себе не доказывает аномального поведения клиента.</p>':'<p class="chart-note">Если известны оба профиля, используется большее отношение. Если известен один, берётся только он, без сравнения с общей медианой.</p>')+
+ (!personal?'<p class="inline-notice">Недостаточно личной истории. Общая медиана — только справочная информация. При недостатке личной истории правило суммы не добавляет риск; ML использует нейтральное отношение 1. Другие сигналы продолжают действовать.</p>':'<p class="chart-note">Если известны оба профиля, используется большее отношение. Если известен один, берётся только он, без сравнения с общей медианой.</p>')+
  '<p class="chart-note">Только положительные операции строго раньше текущей в той же валюте; минимум '+a.min_history+' на направление. Знаменатель не ниже '+a.denominator_floor+'. Другие признаки риска продолжают действовать.</p></section>';
 }
 function amountProfileLines(t){
@@ -189,7 +189,7 @@ function amountProfileLines(t){
  return ['Персональный профиль суммы:',...amountProfileRows(t).map(([label,p])=>label+': '+p.count+' предыдущих; медиана '+(p.median===null?'недостаточно данных':p.median+' '+t.currency)+'; отношение '+(p.ratio===null?'—':p.ratio.toFixed(4)+'×')),
  'База сравнения: '+amountSourceLabels[a.source]+(a.baseline===null?'':'; '+a.baseline+' '+t.currency+'; отношение '+a.ratio.toFixed(4)+'×'),
  'Порог правила: '+a.large_threshold+'×; минимум истории: '+a.min_history+'; знаменатель не ниже '+a.denominator_floor+'. Сравнение по строго предыдущим положительным операциям той же валюты.',
- ...(a.source==='currency'?['Недостаточно личной истории: общая медиана за весь CSV — предварительный ориентир.']:[]),
+ ...(a.source==='currency'?['Недостаточно личной истории: общая медиана за весь CSV — справочная; правило суммы отключено, отношение ML = 1.']:[]),
  ...(a.source==='unavailable'?['Нет положительной базы; правило не применяется, отношение ML = 1.']:[])];
 }
 function mlExplanation(t){
@@ -255,18 +255,22 @@ function setReview(id,label,note=''){
  if(label==='reset')reviewRecords.delete(id);
  else if(Object.hasOwn(reviewNames,label))reviewRecords.set(id,{id,label,note:String(note).trim().slice(0,300),at:new Date().toISOString(),score:t.score,mode:data.ml_config.active?data.ml_config.mode:'off'});
  else return false;
- persistReviews();feedbackModel=null;return true;
+ reviewAudit.push({id,action:label,at:new Date().toISOString(),score:t.score});persistReviews();feedbackModel=null;return true;
 }
 // Separate supervised learning experiment, not an alteration of Isolation Forest.
 // Standardized 8 inputs, balanced class weights, L2 regularization, fixed iterations.
 function trainFeedbackModel(){
  const samples=[...reviewRecords.values()].filter(r=>r.label==='fraud'||r.label==='clear').map(r=>({id:r.id,x:txMap.get(r.id)?.learning_features,y:r.label==='fraud'?1:0})).filter(r=>Array.isArray(r.x)&&r.x.length===8&&r.x.every(Number.isFinite));
- const n=samples.length,pos=samples.filter(r=>r.y===1).length,neg=n-pos;
+ const total=samples.length,pos=samples.filter(r=>r.y===1).length,neg=total-pos;
  if(pos<5||neg<5)return null;
- const mean=Array.from({length:8},(_,j)=>samples.reduce((a,r)=>a+r.x[j],0)/n);
- const scale=mean.map((m,j)=>Math.sqrt(samples.reduce((a,r)=>a+(r.x[j]-m)**2,0)/n)||1);
+ // Deterministic stratified holdout, never used to fit scaling or coefficients.
+ const train=[],test=[];
+ for(const y of [0,1]){const group=samples.filter(r=>r.y===y).sort((a,b)=>a.id.localeCompare(b.id));group.forEach((r,i)=>(i%4===0?test:train).push(r))}
+ const n=train.length,pn=train.filter(r=>r.y===1).length,nn=n-pn;
+ const mean=Array.from({length:8},(_,j)=>train.reduce((a,r)=>a+r.x[j],0)/n);
+ const scale=mean.map((m,j)=>Math.sqrt(train.reduce((a,r)=>a+(r.x[j]-m)**2,0)/n)||1);
  const transform=x=>x.map((v,j)=>Math.max(-10,Math.min(10,(v-mean[j])/scale[j])));
- const rows=samples.map(r=>({...r,z:[1,...transform(r.x)],weight:r.y?n/(2*pos):n/(2*neg)}));
+ const rows=train.map(r=>({...r,z:[1,...transform(r.x)],weight:r.y?n/(2*pn):n/(2*nn)}));
  let w=Array(9).fill(0);
  const sigmoid=z=>1/(1+Math.exp(-Math.max(-40,Math.min(40,z))));
  for(let i=0;i<300;i++){
@@ -274,13 +278,16 @@ function trainFeedbackModel(){
   for(const r of rows){const p=sigmoid(w.reduce((a,v,j)=>a+v*r.z[j],0));for(let j=0;j<9;j++)g[j]+=r.weight*(p-r.y)*r.z[j]/n}
   w=w.map((v,j)=>v-.08*(g[j]+(j ? .08*v : 0)));
  }
+ const predict=x=>{const z=[1,...transform(x)];return Math.round(100*sigmoid(w.reduce((a,v,j)=>a+v*z[j],0)))};
+ const priority=(score,index)=>Math.max(score,Math.round(.65*score+.35*index));
+ const baseline=confusion(test.map(r=>[txMap.get(r.id).score,r.y]),70);
+ const adaptive=confusion(test.map(r=>[priority(txMap.get(r.id).score,predict(r.x)),r.y]),70);
+ const eligible=pos>=12&&neg>=12&&adaptive.f1!==null&&baseline.f1!==null&&adaptive.f1>baseline.f1&&adaptive.fpr<=baseline.fpr;
  const scores=new Map();
- for(const t of data.transactions){
-  if(['fraud','clear'].includes(reviewRecords.get(t.id)?.label)||!Array.isArray(t.learning_features))continue;
-  const z=[1,...transform(t.learning_features)];scores.set(t.id,Math.round(100*sigmoid(w.reduce((a,v,j)=>a+v*z[j],0))));
- }
- return {scores,n,pos,neg};
+ for(const t of data.transactions){if(['fraud','clear'].includes(reviewRecords.get(t.id)?.label)||!Array.isArray(t.learning_features))continue;scores.set(t.id,predict(t.learning_features))}
+ return {scores,n:total,pos,neg,train:n,holdout:test.length,baseline,adaptive,eligible,active:false};
 }
+function queuePriority(t){const index=feedbackModel?.scores.get(t.id);return feedbackModel?.active&&index!==undefined?Math.max(t.score,Math.round(.65*t.score+.35*index)):t.score}
 function reviewFilter(id,value){return '<select class="field" id="'+id+'" aria-label="Решение аналитика">'+[['all','Все решения'],['pending','Ожидают решения'],['fraud','Подтверждённый фрод'],['clear','Ложная тревога'],['review','На рассмотрении']].map(([k,n])=>'<option value="'+k+'" '+(k===value?'selected':'')+'>'+n+'</option>').join('')+'</select>'}
 function reviewPanel(t){
  const r=reviewRecords.get(t.id),score=feedbackModel?.scores.get(t.id);
@@ -294,16 +301,17 @@ function reviewPanel(t){
 function feedbackPanel(){
  const c=reviewCounts(),ready=c.fraud>=5&&c.clear>=5;
  const top=feedbackModel?[...feedbackModel.scores].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,5):[];
- return '<section class="card feedback-panel section-gap"><div class="card-head"><div><h2>Обратная связь аналитика</h2><p class="muted">Разметка и отдельный эксперимент с обучением</p></div>'+btn('К расследованиям','page','investigation','ghost')+'</div>'+
+ return '<section class="card feedback-panel section-gap"><div class="card-head"><div><h2>Обратная связь аналитика</h2><p class="muted">Разметка, проверка на отложенных метках и адаптивная очередь</p></div>'+btn('К расследованиям','page','investigation','ghost')+'</div>'+
  '<div class="review-stat-grid">'+[['Проверено',c.done],['Подтверждено',c.fraud],['Ложные тревоги',c.clear],['Без решения',c.pending]].map(([n,v])=>'<div><small>'+n+'</small><b>'+v+'</b></div>').join('')+'</div>'+
- '<p class="chart-note">На рассмотрении: '+c.review+'. Для эксперимента требуется минимум 5 подтверждений и 5 ложных тревог. Используются 8 числовых признаков, логистическая регрессия с L2-регуляризацией. Метки не меняют исходный Isolation Forest, Risk Score или results.csv.</p>'+
- '<div class="review-actions">'+(ready?btn('Обучить модель по обратной связи','feedback-train','','primary'):'<button class="button secondary" disabled>Обучить модель по обратной связи</button>')+(c.done?btn('Скачать разметку CSV','feedback-export','','secondary'):'<button class="button secondary" disabled>Скачать разметку CSV</button>')+(reviewRecords.size?btn('Очистить разметку набора','feedback-clear','','ghost'):'')+'</div>'+
- (feedbackModel?'<p class="inline-notice">Обучено на '+feedbackModel.n+' метках ('+feedbackModel.pos+' / '+feedbackModel.neg+'). Экспериментальные индексы непроверенных операций:</p>'+top.map(([id,v])=>'<div class="list-row"><div class="grow"><b>'+esc(id)+'</b><small>Исходный Risk Score: '+txMap.get(id).score+'</small></div><b>'+v+'/100</b>'+btn('Открыть','investigate',id,'ghost')+'</div>').join('')+'<p class="chart-note">Выборка мала и зависит от решений аналитика. Качество не проверено на независимых данных; индекс используется только как демонстрация обучения.</p>':'<p class="chart-note">Модель не обучается автоматически. При изменении разметки предыдущий эксперимент сбрасывается.</p>')+
+ '<p class="chart-note">На рассмотрении: '+c.review+'. Для эксперимента требуется минимум 5 подтверждений и 5 ложных тревог. Используются 8 числовых признаков, логистическая регрессия с L2-регуляризацией. Исходный Risk Score и results.csv неизменны. Адаптация может только повысить приоритет непроверенной операции.</p>'+
+ '<div class="review-actions">'+(ready?btn('Обучить модель по обратной связи','feedback-train','','primary'):'<button class="button secondary" disabled>Обучить модель по обратной связи</button>')+(c.done?btn('Скачать разметку CSV','feedback-export','','secondary'):'<button class="button secondary" disabled>Скачать разметку CSV</button>')+(reviewAudit.length?btn('Журнал решений','audit-export','','secondary'):'')+(reviewRecords.size?btn('Очистить разметку набора','feedback-clear','','ghost'):'')+'</div>'+
+ (feedbackModel?'<p class="inline-notice">Обучено на '+feedbackModel.n+' метках ('+feedbackModel.pos+' / '+feedbackModel.neg+'). Экспериментальные индексы непроверенных операций:</p>'+top.map(([id,v])=>'<div class="list-row"><div class="grow"><b>'+esc(id)+'</b><small>Исходный Risk Score: '+txMap.get(id).score+'</small></div><b>'+v+'/100</b>'+btn('Открыть','investigate',id,'ghost')+'</div>').join('')+'<p class="chart-note">Обучение и отложенная проверка разделены. Метки аналитика могут быть нерепрезентативны; для рабочего использования нужна независимая валидация.</p>':'<p class="chart-note">Модель не обучается автоматически. При изменении разметки предыдущий эксперимент сбрасывается.</p>')+
+ (feedbackModel?'<div class="card section-gap"><h3>Отложенная проверка: '+feedbackModel.holdout+' меток</h3><p class="muted">Обучение: '+feedbackModel.train+' меток. F1 исходный: '+metricPercent(feedbackModel.baseline.f1)+' · F1 адаптивный: '+metricPercent(feedbackModel.adaptive.f1)+' · FPR исходный / адаптивный: '+metricPercent(feedbackModel.baseline.fpr)+' / '+metricPercent(feedbackModel.adaptive.fpr)+'.</p><p class="chart-note">'+(feedbackModel.eligible?'Внутренний контроль пройден; можно включить экспериментальное ранжирование.':'Адаптивное ранжирование заблокировано: нужно не менее 12 меток каждого класса и улучшение F1 без роста FPR.')+'</p>'+(feedbackModel.eligible?btn(feedbackModel.active?'Выключить адаптивную очередь':'Включить адаптивную очередь','feedback-toggle','','primary'):'')+'</div>':'')+
  '<p class="chart-note">Разметка пользовательских данных хранится только в памяти вкладки; экспорт содержит идентификатор операции, решение, текущие числовые признаки и версию признаков. Для демо решения могут сохраняться в браузере. Используйте только обезличенные данные.</p></section>';
 }
 function feedbackCsv(){
  const safe=s=>csvField(/^(?:\s*[=+@\-]|[\t\r\n])/.test(String(s))?"'"+s:s);
- const header=['TRANSACTION_ID','LABEL','REVIEWED_AT','RISK_AT_REVIEW','ML_MODE_AT_REVIEW','NOTE','FEATURE_VERSION',...data.ml_config.features.map((f,i)=>i===0?'log1p_amount_ratio_personal_or_currency':[3,4].includes(i)?'log1p_'+f.id:f.id)];
+ const header=['TRANSACTION_ID','LABEL','REVIEWED_AT','RISK_AT_REVIEW','ML_MODE_AT_REVIEW','NOTE','FEATURE_VERSION',...data.ml_config.features.map((f,i)=>i===0?'log1p_amount_ratio_personal_neutral':[3,4].includes(i)?'log1p_'+f.id:f.id)];
  const rows=[...reviewRecords.values()].filter(r=>r.label==='fraud'||r.label==='clear').map(r=>[safe(r.id),r.label==='fraud'?1:0,safe(r.at),r.score??'',safe(r.mode),safe(r.note),data.ml_config.feature_version,...txMap.get(r.id).learning_features]);
  return header.join(',')+'\n'+rows.map(row=>row.join(',')).join('\n')+'\n';
 }
@@ -311,7 +319,7 @@ function investigation(){
  let t=txMap.get(selected)||sorted[0];if(!t)return header('Расследования','Нет операций.');
  const related=relevant(t), chain=data.chains.filter(c=>c.ids.includes(t.id)), totals={};related.forEach(q=>totals[q.currency]=(totals[q.currency]||0)+q.amount);
  return header('Расследования','Проследите связи, сигналы и хронологию для выбранной операции.',btn(sym('download')+' Отчёт по операции','case-export',t.id,'primary'))+
- '<div class="invest-grid"><aside class="card queue"><h3>Очередь проверки</h3><input class="field" id="queue-search" placeholder="ID или счёт" value="'+esc(filters.queueSearch)+'">'+reviewFilter('queue-review',filters.queueReview)+'<div id="queue-items"></div></aside><div class="stack">'+
+ '<div class="invest-grid"><aside class="card queue"><h3>Очередь проверки</h3>'+(feedbackModel?.active?'<p class="chart-note">Адаптивный приоритет включён</p>':'')+'<input class="field" id="queue-search" placeholder="ID или счёт" value="'+esc(filters.queueSearch)+'">'+reviewFilter('queue-review',filters.queueReview)+'<div id="queue-items"></div></aside><div class="stack">'+
  '<section class="card score-card"><div><div class="eyebrow">ОПЕРАЦИЯ '+esc(t.id)+'</div><h2>'+cash(t.amount,t.currency)+'</h2><div class="flow-line">'+accountChip(t.sender)+sym('arrow')+accountChip(t.recipient)+'</div><p class="muted" style="margin-top:8px">'+esc(t.time)+(t.geo?' · '+esc(t.geo):'')+'</p></div><div><div class="score-big '+t.level+'-text">'+t.score+'<small>/100</small></div>'+tag(t.level)+'</div></section>'+reviewPanel(t)+
  '<div class="grid2" style="margin:0"><section class="card"><div class="card-head"><h2>Причины оценки</h2></div><div class="reasons-list">'+t.reasons.map(r=>'<div class="reason-card"><span data-icon>'+icon('info')+'</span><span>'+esc(r)+'</span></div>').join('')+'</div></section><section class="card"><div class="card-head"><h2>Профиль аномалий</h2><small>Баллы по категориям</small></div>'+categories(t)+'<p class="chart-note">Сумма ограничена 100; категории имеют собственные пределы.</p></section></div>'+
  amountProfile(t)+scoreCalculation(t)+mlExplanation(t)+
@@ -322,10 +330,10 @@ function investigation(){
  '<section class="card"><div class="card-head"><h2>Все обнаруженные признаки</h2></div>'+ (t.signals.length?t.signals.map(k=>'<div class="list-row"><div class="grow"><b>'+esc(rulesMap.get(k).name)+'</b><small>'+esc(t.details[k])+'<br>Категория: '+esc(data.groups[rulesMap.get(k).category])+'</small></div><span class="tag custom">+'+rulesMap.get(k).weight+'*</span></div>').join(''):'<p class="muted">Нет активных признаков.</p>')+'<p class="chart-note">* Номинальные веса; фактически учтённые баллы указаны в расчёте Risk Score выше.</p></section>'+
  '<section class="card"><div class="card-head"><h2>Автоматическое заключение</h2></div><p>'+esc(conclusion(t))+'</p><p class="chart-note">Оценка не является доказательством мошенничества.</p></section></div></div>'
 }
-function renderQueue(){let q=filters.queueSearch.toLowerCase(),arr=sorted.filter(t=>(t.score>=40||t.id===selected||q)&&(t.id===selected||reviewMatches(t,filters.queueReview))&&[t.id,t.sender,t.recipient].some(x=>x.toLowerCase().includes(q)));
+function renderQueue(){let q=filters.queueSearch.toLowerCase(),arr=[...sorted].sort((a,b)=>queuePriority(b)-queuePriority(a)).filter(t=>(queuePriority(t)>=40||t.id===selected||q)&&(t.id===selected||reviewMatches(t,filters.queueReview))&&[t.id,t.sender,t.recipient,originalIds.get(t.id)||''].some(x=>x.toLowerCase().includes(q)));
  filters.queuePage=Math.max(1,Math.min(filters.queuePage||1,Math.ceil(arr.length/pageSize)));
  const visible=arr.slice((filters.queuePage-1)*pageSize,filters.queuePage*pageSize);
- $('#queue-items').innerHTML=(visible.map(t=>'<button class="queue-item '+(t.id===selected?'active':'')+'" data-action="investigate" data-id="'+esc(t.id)+'"><span><b>'+esc(t.id)+'</b><small>'+esc(t.sender)+' → '+esc(t.recipient)+'</small>'+reviewBadge(t.id)+'</span><span class="risknum '+t.level+'">'+t.score+'</span></button>').join('')||'<p class="muted">Нет результатов.</p>')+pagination(arr.length,filters.queuePage,'queue')}
+ $('#queue-items').innerHTML=(visible.map(t=>'<button class="queue-item '+(t.id===selected?'active':'')+'" data-action="investigate" data-id="'+esc(t.id)+'"><span><b>'+esc(t.id)+'</b><small>'+esc(t.sender)+' → '+esc(t.recipient)+'</small>'+reviewBadge(t.id)+'</span><span class="risknum '+t.level+'">'+queuePriority(t)+'</span></button>').join('')||'<p class="muted">Нет результатов.</p>')+pagination(arr.length,filters.queuePage,'queue')}
 function network(){
  if(!accountMap.has(graphCenter))graphCenter=data.accounts[0].id;
  return header('Граф связей','Исследуйте направления переводов, соседей и цепочки посредников.',btn(sym('investigation')+' Расследование','investigation-account',graphCenter,'primary'))+
@@ -377,7 +385,7 @@ function modelSettingsLines(){
  'ML-сигналов: '+c.flagged_count+' из '+data.stats.count,
  'Параметры Isolation Forest: n_estimators='+c.n_estimators+'; random_state='+c.random_state+'; max_samples='+c.max_samples+'; минимум строк='+c.min_rows+
  '; признаки='+c.features.length+'; вклад в риск до '+c.max_points+' баллов',
- 'Профиль суммы: отдельные медианы прежних исходящих и входящих переводов той же валюты (минимум '+c.amount_profile.min_history+'); максимум отношений по доступным профилям; общая медиана только при отсутствии обоих. Порог крупной суммы: '+c.amount_profile.large_threshold+'×.',
+ 'Профиль суммы: отдельные медианы прежних исходящих и входящих переводов той же валюты (минимум '+c.amount_profile.min_history+'); максимум отношений по доступным профилям; при отсутствии обоих профилей общая медиана справочная, отношение для ML равно 1. Порог крупной суммы: '+c.amount_profile.large_threshold+'×.',
  'Версия признаков: '+c.feature_version,
  'Число отмеченных аномалий может отличаться от целевой доли; это не вероятность мошенничества.'];
 }
@@ -400,23 +408,23 @@ function modelPanel(){
  '<p class="muted">Risk Score — сумма весов сработавших правил и ML-сигнала с лимитами категорий и пределом 100. Это приоритет проверки, не вероятность мошенничества.</p>'+
  '<div class="model-params">'+rows.map(([k,v])=>'<div class="list-row"><span class="grow muted">'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('')+'</div>'+
  '<p class="chart-note">Чувствительность задаёт целевую долю ML-аномалий, а не вероятность мошенничества. Фактическое число может отличаться из-за совпадения оценок. Веса правил не меняются.</p>'+
- '<details class="method-details"><summary>8 числовых признаков Isolation Forest</summary><ul class="method-steps">'+c.features.map(f=>'<li>'+esc(f.name)+'</li>').join('')+'</ul><p class="chart-note">Сумма нормируется по персональному профилю исходящих переводов отправителя и входящих получателя за предшествующий период в той же валюте. При недостатке обоих профилей — по общей медиане валюты. Модель обучается на текущем CSV без разметки. В расследовании показана локальная проверка замены каждого признака типичным значением. Точность не измерена без проверенной разметки.</p></details>'+
+ '<details class="method-details"><summary>8 числовых признаков Isolation Forest</summary><ul class="method-steps">'+c.features.map(f=>'<li>'+esc(f.name)+'</li>').join('')+'</ul><p class="chart-note">Сумма нормируется по персональному профилю исходящих переводов отправителя и входящих получателя за предшествующий период в той же валюте. При недостатке обоих профилей отношение для ML равно 1; общая медиана только справочная. Модель обучается на текущем CSV без разметки. В расследовании показана локальная проверка замены каждого признака типичным значением. Точность не измерена без проверенной разметки.</p></details>'+
  '<div class="report-actions">'+btn('Настройки нового анализа','configure')+'</div></section>';
 }
 function reports(){
  const rulesHtml=Object.entries(data.groups).map(([k,name])=>'<div class="rule-category"><h2>'+esc(name)+'</h2><div class="report-grid">'+data.rules.filter(r=>r.category===k).map(r=>'<section class="rule-card"><div class="top"><h3>'+esc(r.name)+'</h3><span class="tag '+(r.available?'good':'off')+'">'+(r.available?'Активен':'Нет данных')+'</span></div><div class="meta">'+(r.custom?'<span class="tag custom">Свой признак</span>':'')+'<span class="muted">Найдено: '+r.hits+'</span><span class="rule-weight">+'+r.weight+' баллов до лимита</span></div><p>'+esc(r.note||'Сигнал учитывается вместе с остальными признаками; лимит категории '+data.caps[k]+' баллов.')+'</p>'+(r.hits?'<button class="text-button" data-action="rule" data-id="'+r.id+'">Посмотреть совпадения →</button>':'')+'</section>').join('')+'</div></div>').join('');
  return header('Правила и экспорт','Прозрачность модели и подготовка конкурсных материалов.',dlBtn())+
  '<div class="grid2 model-report-grid"><section class="card"><div class="card-head"><h2>Конкурсный results.csv</h2>'+sym('download')+'</div><p class="muted">Ровно две колонки: TRANSACTION_ID, RISK_SCORE. Порядок строк сохраняется, оценки совпадают с интерфейсом.</p><p class="inline-notice">'+data.stats.count+' операций · '+(isDemo?'демонстрационный набор, не для сдачи':data.stats.count===1000?'размер соответствует требованиям кейса':'проверьте: требуется 1000 операций')+'</p>'+nonstandardWarning()+'<div class="report-actions" style="margin-top:14px">'+dlBtn()+btn(sym('file')+' Отчёт анализа','summary')+'</div></section>'+modelPanel()+'</div>'+
- feedbackPanel()+analystPanel()+'<section class="card section-gap"><div class="card-head"><h2>Доступность данных</h2></div><div class="report-grid" style="margin:0">'+Object.entries(data.mapping).map(([k,v])=>'<div class="list-row"><span class="grow muted">'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('')+'</div><p class="chart-note">Если география или возвраты отсутствуют в CSV, соответствующие признаки отключаются. Ничего не додумывается.</p></section>'+
+ '<section class="card section-gap"><div class="card-head"><div><h2>Проверка качества и обучение</h2><p class="muted">Матрица ошибок, независимые метки и обратная связь аналитика.</p></div>'+btn('К качеству модели','page','quality','primary')+'</div></section>'+analystPanel()+'<section class="card section-gap"><div class="card-head"><h2>Доступность данных</h2></div><div class="report-grid" style="margin:0">'+Object.entries(data.mapping).map(([k,v])=>'<div class="list-row"><span class="grow muted">'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('')+'</div><p class="chart-note">Если география или возвраты отсутствуют в CSV, соответствующие признаки отключаются. Ничего не додумывается.</p></section>'+
  '<div class="notice">'+sym('info')+'<span>'+data.notes.map(esc).join(' ')+'</span></div>'+rulesHtml;
 }
 function csvField(s){s=String(s);return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
 function download(name,text,kind='text/plain;charset=utf-8'){const url=URL.createObjectURL(new Blob([text],{type:kind}));const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000)}
 function exportCsv(){const restore=!isDemo&&originalIds.size&&confirm('Восстановить исходные ID в results.csv локально? Файл будет содержать исходные идентификаторы. Отмена — экспорт псевдонимов.');download('results.csv','TRANSACTION_ID,RISK_SCORE\n'+data.transactions.map(t=>csvField(restore?(/^(?:\s*[=+@\-]|[\t\r\n])/.test(originalIds.get(t.id)||'')?"'"+originalIds.get(t.id):originalIds.get(t.id)||t.id):t.id)+','+t.score).join('\n')+'\n','text/csv;charset=utf-8');toast(isDemo?'Скачан демонстрационный results.csv — не для сдачи.':nonstandardWarning()?'results.csv скачан. Запишите нестандартную конфигурацию ML в отчёте.':'results.csv скачан. Добавьте файл в корень репозитория.')}
 function exportCase(id){let t=txMap.get(id);if(!t)return;download('case_'+id.replace(/[^a-zA-Z0-9_-]/g,'_')+'.txt',[
- 'TRACE Detective — расследование',isDemo?'Демонстрационные данные':sourceName,'Операция: '+t.id,'Отправитель: '+t.sender,'Получатель: '+t.recipient,'Сумма: '+t.amount+' '+t.currency,'Risk Score: '+t.score+'/100',...modelSettingsLines(),'Решение аналитика: '+reviewLabel(id),'Комментарий: '+(reviewRecords.get(id)?.note||'') , 'Дата решения: '+(reviewRecords.get(id)?.at||'—'),'Причины: '+t.reasons.join('; '),'Все сигналы: '+t.signals.map(k=>rulesMap.get(k).name+' (+'+rulesMap.get(k).weight+' до лимита): '+t.details[k]).join('; '),...explanationLines(t),'Хронология:',...relevant(t).map(q=>q.time+' | '+q.id+' | '+q.sender+' → '+q.recipient+' | '+q.amount+' '+q.currency),conclusion(t),'Риск — не доказательство мошенничества.'].join('\n'));toast('Отчёт скачан.')
+ 'ORBITRACE — расследование',isDemo?'Демонстрационные данные':sourceName,'Операция: '+t.id,'Отправитель: '+t.sender,'Получатель: '+t.recipient,'Сумма: '+t.amount+' '+t.currency,'Risk Score: '+t.score+'/100',...modelSettingsLines(),'Решение аналитика: '+reviewLabel(id),'Комментарий: '+(reviewRecords.get(id)?.note||'') , 'Дата решения: '+(reviewRecords.get(id)?.at||'—'),'Причины: '+t.reasons.join('; '),'Все сигналы: '+t.signals.map(k=>rulesMap.get(k).name+' (+'+rulesMap.get(k).weight+' до лимита): '+t.details[k]).join('; '),...explanationLines(t),'Хронология:',...relevant(t).map(q=>q.time+' | '+q.id+' | '+q.sender+' → '+q.recipient+' | '+q.amount+' '+q.currency),conclusion(t),'Риск — не доказательство мошенничества.'].join('\n'));toast('Отчёт скачан.')
 }
-function summary(){download('trace_report.txt',['TRACE Detective — отчёт',isDemo?'ДЕМО: искусственный набор':sourceName,...(batchSummary?['Файлов: '+batchSummary.files+'; исходных строк: '+batchSummary.total+'; удалено дублей: '+batchSummary.duplicates]:[]),'Период: '+data.stats.from+' — '+data.stats.to,'Всего операций: '+data.stats.count,'Счетов: '+data.stats.accounts,'Высокий риск: '+(data.stats.levels.high||0),'Цепочек: '+data.stats.chains,'Ручная разметка: '+reviewCounts().fraud+' подтверждено / '+reviewCounts().clear+' ложных тревог',...modelSettingsLines(),'Сигналы:',...data.rules.map(r=>{const t=data.transactions.find(t=>t.signals.includes(r.id));return r.name+': '+r.hits+(t?' | пример: '+t.id+' — '+t.details[r.id]:'') }),...data.notes].join('\n'));toast('Сводный отчёт скачан.')}
+function summary(){download('orbitrace_report.txt',['ORBITRACE — отчёт',isDemo?'ДЕМО: искусственный набор':sourceName,...(batchSummary?['Файлов: '+batchSummary.files+'; исходных строк: '+batchSummary.total+'; удалено дублей: '+batchSummary.duplicates]:[]),'Период: '+data.stats.from+' — '+data.stats.to,'Всего операций: '+data.stats.count,'Счетов: '+data.stats.accounts,'Высокий риск: '+(data.stats.levels.high||0),'Цепочек: '+data.stats.chains,'Ручная разметка: '+reviewCounts().fraud+' подтверждено / '+reviewCounts().clear+' ложных тревог',...modelSettingsLines(),'Сигналы:',...data.rules.map(r=>{const t=data.transactions.find(t=>t.signals.includes(r.id));return r.name+': '+r.hits+(t?' | пример: '+t.id+' — '+t.details[r.id]:'') }),...data.notes].join('\n'));toast('Сводный отчёт скачан.')}
 function graph(id){if(!accountMap.has(id)){toast('Счёт не найден.');return}graphCenter=id;chainIndex=-1;zoom=1;graphOffset=[0,0];navigate('network')}
 function investigate(id){if(!txMap.has(id))return;selected=id;navigate('investigation')}
 document.addEventListener('click',e=>{
@@ -424,12 +432,14 @@ document.addEventListener('click',e=>{
  const b=e.target.closest('[data-action]');if(!b||b.disabled)return;const act=b.dataset.action,id=b.dataset.id;
  if(act.startsWith('live-')&&typeof handleLiveAction==='function'){handleLiveAction(act,id);return}
  switch(act){
- case 'page':navigate(id);break;case 'export':exportCsv();break;case 'case-export':exportCase(id);break;case 'summary':summary();break;
+ case 'page':navigate(id);break;case 'validation-clear':validationLabels.clear();validationName='';render();break;case 'export':exportCsv();break;case 'case-export':exportCase(id);break;case 'summary':summary();break;
  case 'review-fraud':case 'review-clear':case 'review-review':case 'review-reset':
   if(setReview(id,act.slice(7),$('#review-note')?.value||'')){render();toast(reviewStorageOK?'Решение сохранено.':'Решение сохранено только в сессии.')}break;
- case 'review-next':{const at=sorted.findIndex(t=>t.id===id);const next=[...sorted.slice(at+1),...sorted.slice(0,at)].find(t=>reviewMatches(t,'pending'));if(next)investigate(next.id);else toast('Все операции размечены.');break}
- case 'feedback-clear':if(confirm('Удалить все решения аналитика для текущего набора из браузера?')){reviewRecords.clear();persistReviews();feedbackModel=null;render();toast('Разметка удалена.')}break;
+ case 'review-next':{const order=[...sorted].sort((a,b)=>queuePriority(b)-queuePriority(a));const at=order.findIndex(t=>t.id===id);const next=[...order.slice(at+1),...order.slice(0,at)].find(t=>reviewMatches(t,'pending'));if(next)investigate(next.id);else toast('Все операции размечены.');break}
+ case 'feedback-clear':if(confirm('Удалить все решения аналитика для текущего набора из браузера?')){reviewRecords.clear();reviewAudit.push({id:'',action:'clear_all',at:new Date().toISOString(),score:''});persistReviews();feedbackModel=null;render();toast('Разметка удалена.')}break;
+ case 'audit-export':download('orbitrace_audit.csv','TRANSACTION_ID,ACTION,TIME,RISK_SCORE\n'+reviewAudit.map(r=>[csvField(r.id),r.action,r.at,r.score].join(',')).join('\n')+'\n','text/csv;charset=utf-8');break;
  case 'feedback-export':if(reviewCounts().done)download('analyst_feedback.csv',feedbackCsv(),'text/csv;charset=utf-8');break;
+ case 'feedback-toggle':if(feedbackModel?.eligible){feedbackModel.active=!feedbackModel.active;render();toast(feedbackModel.active?'Адаптивная очередь включена.':'Базовая очередь восстановлена.')}break;
  case 'feedback-train':feedbackModel=trainFeedbackModel();render();toast(feedbackModel?'Экспериментальная модель обучена.':'Нужно минимум 5 меток каждого класса.');break;
  case 'investigate':investigate(id);break;case 'graph':graph(id);break;
  case 'investigation-account':{const t=sorted.find(t=>t.sender===id||t.recipient===id);if(t)investigate(t.id);break}
@@ -454,6 +464,8 @@ document.addEventListener('input',e=>{
  if(id==='minutes')$('#saving-output').innerHTML=savingAnswer(v);
 });
 document.addEventListener('change',e=>{let id=e.target.id,v=e.target.value;
+ if(id==='validation-threshold'){validationThreshold=Number(v);render();return}
+ if(id==='validation-file'){const file=e.target.files[0];if(!file)return;const current=data.dataset_id;(async()=>{try{if(file.size>10*1024*1024)throw Error('Максимум 10 МБ.');const labels=parseValidation(await file.text());if(data.dataset_id!==current)return;validationLabels=labels;validationName=file.name;render()}catch(err){const el=$('#validation-error');if(el)el.textContent=err.message}})();return}
  if(id.startsWith('live-')&&typeof handleLiveSetting==='function'){handleLiveSetting(id,v,e.target.checked);return}
  if(id==='tx-risk'){filters.risk=v;filters.txPage=1;renderTransactions()}
  if(id==='tx-rule'){filters.rule=v;filters.txPage=1;renderTransactions()}
@@ -524,4 +536,44 @@ $('#upload-dialog').addEventListener('close',()=>{if(!busy)resetPending()});
 $('#clear-session').addEventListener('click',()=>{if(busy)return;if(!confirm('Очистить данные, решения и исходные идентификаторы текущей сессии?'))return;try{for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(k?.startsWith('trace-feedback-v1:'))localStorage.removeItem(k)}}catch{} location.reload()});
 $('#demo-load').addEventListener('click',()=>{if(busy)return;resetPending();$('#upload-dialog').close();loadDemo()});
 try{if(!localStorage.getItem('trace-privacy-v2')){for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(k?.startsWith('trace-feedback-v1:'))localStorage.removeItem(k)}localStorage.setItem('trace-privacy-v2','1')}}catch{}
+// Quality evaluation is local; no labels or original identifiers leave the browser.
+let validationLabels=new Map(), validationThreshold=70, validationName='';
+function confusion(pairs,threshold){
+ let tp=0,fp=0,tn=0,fn=0;
+ for(const [score,y] of pairs){if(score>=threshold){if(y===1)tp++;else fp++}else if(y===1)fn++;else tn++}
+ const divide=(a,b)=>b?a/b:null;
+ return {tp,fp,tn,fn,n:pairs.length,precision:divide(tp,tp+fp),recall:divide(tp,tp+fn),
+  f1:divide(2*tp,2*tp+fp+fn),fpr:divide(fp,fp+tn),accuracy:divide(tp+tn,pairs.length)};
+}
+function metricPercent(v){return v===null?'—':nfmt(100*v)+'%'}
+function metricsHtml(m){
+ return '<div class="quality-grid">'+[['Precision',m.precision],['Recall',m.recall],['F1-score',m.f1],['False Positive Rate',m.fpr],['Accuracy',m.accuracy]].map(([k,v])=>'<div class="quality-metric"><small>'+k+'</small><strong>'+metricPercent(v)+'</strong></div>').join('')+'</div>'+
+ '<div class="table-scroll"><table class="explain-table confusion"><thead><tr><th>Факт / прогноз</th><th>Тревога</th><th>Нет тревоги</th></tr></thead><tbody><tr><td>Подтверждено (1)</td><td class="low-text">'+m.tp+' · TP</td><td class="high-text">'+m.fn+' · FN</td></tr><tr><td>Норма (0)</td><td class="high-text">'+m.fp+' · FP</td><td class="low-text">'+m.tn+' · TN</td></tr></tbody></table></div>';
+}
+function parseValidation(raw){
+ const rows=privacyRows(raw), head=rows.shift().map(s=>s.trim().toUpperCase());
+ const id=head.indexOf('TRANSACTION_ID'),label=head.indexOf('LABEL');
+ if(id<0||label<0||head.length!==2)throw Error('Нужны ровно две колонки: TRANSACTION_ID,LABEL.');
+ const reverse=new Map([...originalIds].map(([k,v])=>[v,k])), out=new Map();
+ if(rows.length>50000)throw Error('Максимум 50 000 меток.');
+ for(const row of rows){if(row.length!==2)throw Error('Некорректная строка CSV.');
+  const key=row[id].trim(),value=row[label].trim(),mapped=txMap.has(key)?key:reverse.get(key);
+  if(!mapped||!txMap.has(mapped))throw Error('Метка не соответствует текущему набору.');
+  if(value!=='0'&&value!=='1')throw Error('LABEL должен быть 0 или 1.');
+  if(out.has(mapped))throw Error('Повторяющийся идентификатор в разметке.');
+  out.set(mapped,Number(value));
+ }
+ if(!out.size)throw Error('Нет меток.');
+ return out;
+}
+function quality(){
+ const pairs=[...validationLabels].map(([id,y])=>[txMap.get(id).score,y]),m=confusion(pairs,validationThreshold);
+ return header('Качество модели','Проверка на независимых, размеченных операциях.')+
+ '<section class="card section-gap"><div class="card-head"><div><h2>Загрузить эталонную разметку</h2><p class="muted">CSV: TRANSACTION_ID,LABEL (0 — норма, 1 — подтверждено). Сопоставление выполняется локально.</p></div></div>'+
+ '<div class="quality-controls"><label class="button primary" for="validation-file">Выбрать CSV</label><input type="file" id="validation-file" class="sr-only" accept=".csv,text/csv"><label>Порог тревоги <select class="field" id="validation-threshold">'+[40,70].map(x=>'<option '+(x===validationThreshold?'selected':'')+'>'+x+'</option>').join('')+'</select></label>'+
+ (validationLabels.size?btn('Очистить метки','validation-clear','','ghost'):'')+'</div><p class="chart-note">Для честной оценки используйте ранее не применявшиеся для настройки правилами и обучением метки, включая обычные операции. Не выбирайте порог после просмотра тестовых результатов.</p><p role="alert" class="error" id="validation-error"></p></section>'+
+ (pairs.length?'<section class="card section-gap"><div class="card-head"><h2>Результаты оценки</h2><span class="tag custom">'+esc(validationName)+'</span></div><p class="muted">Размечено '+m.n+' из '+data.stats.count+' операций · порог '+validationThreshold+' / 100.</p>'+metricsHtml(m)+'<p class="chart-note">«—» означает, что метрика не определена. Результат относится только к загруженным меткам; выборочное покрытие может искажать оценку. Это не доказательство качества на реальных банковских данных.</p></section>':'<section class="card section-gap"><h2>Нет независимых меток</h2><p class="muted">Загрузите эталонный файл, чтобы увидеть матрицу ошибок и метрики. Доля ML-аномалий сама по себе не является точностью.</p></section>')+
+ feedbackPanel()+'<section class="card"><h2>Ограничения проверки</h2><p class="muted">Тесты на синтетике проверяют ожидаемое поведение, но не заменяют независимую валидацию на реальных обезличенных данных. Для пилота нужна проверка на более позднем периоде, без пересечения клиентов и связанных цепочек, и анализ дрейфа.</p></section>';
+}
+
 loadDemo();

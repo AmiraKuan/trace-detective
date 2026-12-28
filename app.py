@@ -3,7 +3,7 @@ from pathlib import Path
 from functools import lru_cache
 from wsgiref.simple_server import make_server
 from urllib.parse import parse_qs
-import json, os, csv, io, re, threading, zlib, hmac
+import json, os, csv, io, re, threading, zlib, hmac, base64, binascii, datetime
 from engine import analyze, demo_csv, DataError, MAX_ROWS
 from live_stream import demo_snapshot, merge_batch, analyze_snapshot
 
@@ -78,10 +78,28 @@ def app(environ,start_response):
         response_headers(content_type,status,[('Content-Length',str(len(body))),*extra])
         return [body]
     def js(obj,status='200 OK'):return response(json.dumps(obj,ensure_ascii=False,allow_nan=False),'application/json; charset=utf-8',status)
+    # Optional access gate for private pilot deployments. Public contest demo stays
+    # accessible when no credentials are configured. Never log credentials or CSV.
+    user=os.environ.get('ORBITRACE_ANALYST_USER','')
+    password=os.environ.get('ORBITRACE_ANALYST_PASSWORD','')
+    if path not in ('/health','/api/integrations/analyze') and (user or password):
+        if not user or len(password)<16:
+            return js({'error':'Доступ не настроен: проверьте конфигурацию.'},'503 Service Unavailable')
+        auth=environ.get('HTTP_AUTHORIZATION','')
+        try:
+            supplied=base64.b64decode(auth[6:],validate=True) if auth.startswith('Basic ') else b''
+        except (ValueError,binascii.Error):supplied=b''
+        if not hmac.compare_digest(supplied,(user+':'+password).encode()):
+            return response('Требуется вход аналитика.','text/plain; charset=utf-8','401 Unauthorized',
+                            [('WWW-Authenticate','Basic realm="ORBITRACE", charset="UTF-8"')])
+    if os.environ.get('ORBITRACE_AUDIT')=='1' and path in ('/api/analyze','/api/integrations/analyze'):
+        # Metadata only: no request body, user identifiers, IPs or tokens.
+        print(json.dumps({'timestamp':datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                          'event':'analysis_request','route':path,'method':method}),flush=True)
     try:
-        if method=='GET' and path in ('/','/static/app.js','/static/style.css','/static/privacy.js','/static/live.js'):
-            f={'/':'index.html','/static/app.js':'app.js','/static/style.css':'style.css','/static/privacy.js':'privacy.js','/static/live.js':'live.js'}[path]
-            ct={'index.html':'text/html','app.js':'application/javascript','privacy.js':'application/javascript','live.js':'application/javascript','style.css':'text/css'}[f]
+        if method=='GET' and path in ('/','/static/app.js','/static/style.css','/static/privacy.js','/static/live.js','/static/orbit-logo.svg'):
+            f={'/':'index.html','/static/app.js':'app.js','/static/style.css':'style.css','/static/privacy.js':'privacy.js','/static/live.js':'live.js','/static/orbit-logo.svg':'orbit-logo.svg'}[path]
+            ct={'index.html':'text/html','app.js':'application/javascript','privacy.js':'application/javascript','live.js':'application/javascript','style.css':'text/css','orbit-logo.svg':'image/svg+xml'}[f]
             return response((STATIC/f).read_bytes(),ct+'; charset=utf-8')
         if method=='GET' and path=='/health':return js({'ok':True})
         if method=='GET' and path=='/api/demo':
@@ -159,5 +177,5 @@ def app(environ,start_response):
 
 if __name__=='__main__':
     port=int(os.environ.get('PORT','8000'))
-    print(f'TRACE Detective: http://localhost:{port}',flush=True)
+    print(f'ORBITRACE: http://localhost:{port}',flush=True)
     with make_server('0.0.0.0',port,app) as server:server.serve_forever()
