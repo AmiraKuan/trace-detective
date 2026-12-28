@@ -31,6 +31,9 @@ for (let i=0;i<2;i++){
   const html=run('selected=chosen; investigation()');
   assert(html.includes('Как рассчитан Risk Score'));
   assert(html.includes('Объяснение Isolation Forest'));
+  assert(html.includes('Персональный профиль суммы'));
+  assert(html.includes('Отправитель · исходящие'));
+  assert(html.includes('Получатель · входящие'));
   assert(html.includes('Фактический вклад ML'));
   assert(html.includes('Итог из 100</small><b class="'+selected.level+'-text">'+selected.score+'</b>'));
   if(status==='flagged'){
@@ -40,6 +43,8 @@ for (let i=0;i<2;i++){
   }else assert(html.includes(status==='not_flagged'?'Нет сигнала':'Не применён'));
   const report=run('explanationLines(txMap.get(chosen)).join("\\n")');
   assert(report.includes('итог: '+selected.score));
+  assert(report.includes('Персональный профиль суммы:'));
+  assert(report.includes('База сравнения:'));
   assert(report.includes('фактический вклад ML: +'+selected.score_breakdown.ml_effect));
  }
 }

@@ -5,7 +5,8 @@ from collections import defaultdict, Counter
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from statistics import median
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
+from itertools import groupby
 from io import StringIO
 import csv, re, math, random, json, hashlib
 
@@ -146,7 +147,7 @@ def repeated_digits(d):
     s=str(int(d))
     return len(s)>=4 and any(len(set(s))>1 and s==(''.join(s[i%p] for i in range(len(s)))) for p in (2,3) if len(s)>=2*p) or len(s)>=4 and len(set(s))==1
 
-# Human-readable names in exactly the same order as the original ML input.
+# Human-readable names in feature-vector order (shared with the feedback model).
 ML_SENSITIVITY = {'low': 0.02, 'standard': 0.05, 'high': 0.10}
 ML_MODE_NAMES = {'low': 'Низкая', 'standard': 'Стандартная', 'high': 'Высокая'}
 ML_ESTIMATORS = 100
@@ -154,7 +155,7 @@ ML_SEED = 42
 ML_MIN_ROWS = 50
 
 ML_FEATURES = (
-    ('amount_ratio','Сумма относительно медианы валюты'),
+    ('amount_ratio','Сумма относительно личного профиля (или медианы валюты)'),
     ('hour','Час операции'), ('weekday','День недели'),
     ('sender_count','Исходящие операции отправителя'),
     ('recipient_count','Входящие операции получателя'),
@@ -162,6 +163,54 @@ ML_FEATURES = (
     ('recipient_neighbors','Связи получателя'),
     ('rule_count','Количество сработавших правил'),
 )
+
+AMOUNT_PROFILE_MIN = 3
+AMOUNT_LARGE_RATIO = 4
+# Use the same minimum monetary denominator for rules and ML, including
+# sub-unit values. No divide-by-zero or unbounded ratios from tiny inputs.
+AMOUNT_DENOMINATOR_FLOOR = 1
+
+def amount_profiles(ordered, amounts):
+    """Build separate directional, currency-specific profiles from earlier rows.
+
+    Ignore zero amounts in baselines. Rows with identical timestamps (including
+    date-only rows on the same day) are assessed before any of them are inserted.
+    A global currency median is used only when neither personal profile exists.
+    It is a retrospective reference, not evidence of a customer's usual behavior.
+    """
+    currency_median = {c:median(positive) if positive else None
+                       for c,values in amounts.items()
+                       for positive in [[v for v in values if v>0]]}
+    outgoing=defaultdict(list); incoming=defaultdict(list)
+    def profile(history, amount):
+        n=len(history)
+        if n<AMOUNT_PROFILE_MIN:
+            return {'count':n,'median':None,'ratio':None}
+        mid=(history[(n-1)//2]+history[n//2])/2
+        return {'count':n,'median':mid,'ratio':amount/max(AMOUNT_DENOMINATOR_FLOOR,mid)}
+    for _,group in groupby(ordered,key=lambda t:t['dt']):
+        batch=list(group)
+        for t in batch:
+            c=t['currency']; x=t['amount']
+            sender=profile(outgoing[t['sender'],c],x)
+            recipient=profile(incoming[t['recipient'],c],x)
+            available=[(side,p) for side,p in [('sender',sender),('recipient',recipient)] if p['ratio'] is not None]
+            if available:
+                source,chosen=max(available,key=lambda item:item[1]['ratio'])
+                baseline=chosen['median']; ratio=chosen['ratio']
+            else:
+                baseline=currency_median[c]
+                source='currency' if baseline is not None else 'unavailable'
+                ratio=x/max(AMOUNT_DENOMINATOR_FLOOR,baseline) if baseline is not None else 1.0
+            t['amount_context']={'sender':sender,'recipient':recipient,'source':source,
+                                 'baseline':baseline,'ratio':ratio,
+                                 'min_history':AMOUNT_PROFILE_MIN,
+                                 'large_threshold':AMOUNT_LARGE_RATIO,
+                                 'denominator_floor':AMOUNT_DENOMINATOR_FLOOR}
+        for t in batch:
+            if t['amount']>0:
+                insort(outgoing[t['sender'],t['currency']],t['amount'])
+                insort(incoming[t['recipient'],t['currency']],t['amount'])
 
 def display_feature(index, value):
     # Reverse the log transforms for readability. Hour/weekdays/counts retain
@@ -237,6 +286,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
         if b!=a: activity[b].append(t)
         edges[a,b].append(t); amounts[c].append(t['amount'])
     med_currency={c:median(v) for c,v in amounts.items()}
+    amount_profiles(ordered,amounts)
     global_start=ordered[0]['dt']; global_end=ordered[-1]['dt']
     chains=[]; chain_keys=set()
     def chain(kind, txs):
@@ -248,13 +298,17 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
                        'amount':txs[0]['amount']})
     # Individual and sender-history features.
     for a,ts in outgoing.items():
-        hist=defaultdict(list); recipients=Counter(); geo_counts=Counter(); last=None
+        recipients=Counter(); geo_counts=Counter(); last=None
         for idx,t in enumerate(ts):
-            c=t['currency']; x=t['amount']; previous=hist[c]
-            baseline=median(previous) if len(previous)>=3 else med_currency[c]
-            if baseline>0 and x>=max(4*baseline, 2*med_currency[c]):
-                source=f'{len(previous)} предыдущих переводов этого счёта в той же валюте' if len(previous)>=3 else 'всех операций в той же валюте (личной истории недостаточно)'
-                add(t,'large',f'Сумма {amount_text(x)} {c}; медиана ({source}) — {amount_text(baseline)} {c}. Отношение: {x/baseline:.1f} раза.')
+            c=t['currency']; x=t['amount']; context=t['amount_context']
+            source=context['source']; baseline=context['baseline']; ratio=context['ratio']
+            if baseline is not None and ratio>=AMOUNT_LARGE_RATIO:
+                if source=='currency':
+                    reference='положительных операций в той же валюте за весь CSV; личной истории недостаточно'
+                else:
+                    direction='исходящих переводов отправителя' if source=='sender' else 'входящих переводов получателя'
+                    reference=f'{context[source]["count"]} предыдущих {direction} в той же валюте'
+                add(t,'large',f'Сумма {amount_text(x)} {c}; медиана ({reference}) — {amount_text(baseline)} {c}. Отношение: {ratio:.1f} раза (порог {AMOUNT_LARGE_RATIO}×; знаменатель не ниже {AMOUNT_DENOMINATOR_FLOOR}).')
             # Low-strength numeric pattern; never sufficient alone.
             if x>0 and any(0.96*q<=x<q for q in (10000,50000,100000,500000,1000000)):
                 add(t,'round',f'Сумма {amount_text(x)} {c} немного ниже круглого значения.')
@@ -277,7 +331,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
                     old_geo, old_count=geo_counts.most_common(1)[0]
                     add(t,'geo',f'Новый регион/страна: {t["geo"]}. Ранее {old_count} из {total} операций с географией были направлены в {old_geo}.')
                 geo_counts[g]+=1
-            last=t; recipients[t['recipient']]+=1; previous.append(x)
+            last=t; recipients[t['recipient']]+=1
         # Sustained weekend-only behavior spanning more than one weekend.
         days={t['dt'].date() for t in ts}
         weekends={t['dt'].date()-timedelta(days=t['dt'].weekday()) for t in ts}
@@ -371,7 +425,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
     # Optional statistical signal, including rule count, trained without fraud labels.
     # Same eight pre-ML inputs for every transaction; the optional feedback
     # layer can learn from them even if Isolation Forest is disabled.
-    features=[[math.log1p(t['amount']/max(1,med_currency[t['currency']])),t['dt'].hour,
+    features=[[math.log1p(t['amount_context']['ratio']),t['dt'].hour,
                t['dt'].weekday(),math.log1p(len(outgoing[t['sender']])),math.log1p(len(incoming[t['recipient']])),
                len(neighbors[t['sender']]),len(neighbors[t['recipient']]),len(t['signals'])] for t in rows]
     ml_status='Отключён'
@@ -402,7 +456,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
         score=breakdown['score']
         # All active rules retained; concise explanations limited to three.
         public={k:t[k] for k in ('id','sender','recipient','amount','currency','geo','status','type')}
-        public.update(learning_features=feature_vector,time=t['dt'].isoformat(sep=' '),score=score,level=level(score),
+        public.update(amount_context=t['amount_context'],learning_features=feature_vector,time=t['dt'].isoformat(sep=' '),score=score,level=level(score),
                       reasons=[t['signals'][k] for k in ordered_codes[:3]] or ['Выраженных аномалий по доступным данным не обнаружено.'],
                       signals=ordered_codes,details={k:t['signals'][k] for k in ordered_codes},categories=capped,
                       related=sorted(t['links']),score_breakdown=breakdown,
@@ -442,12 +496,16 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
                          'contamination':contamination,'n_estimators':ML_ESTIMATORS,
                          'random_state':ML_SEED,'min_rows':ML_MIN_ROWS,'max_samples':'auto',
                          'features':[{'id':key,'name':name} for key,name in ML_FEATURES],
+                         'feature_version':'personal_amount_v2',
+                         'amount_profile':{'min_history':AMOUNT_PROFILE_MIN,'large_threshold':AMOUNT_LARGE_RATIO,
+                                           'denominator_floor':AMOUNT_DENOMINATOR_FLOOR},
                          'flagged_count':hits['ml'],'max_points':RULES['ml'][1]},
             'stats':{'count':len(rows),'accounts':len(accounts),
             'totals':dict(totals),'levels':dict(Counter(t['level'] for t in out)),'high_accounts':sum(a['score']>=70 for a in accounts),
             'days':sorted(days.items()),'weekdays':[weekdays[i] for i in range(7)],'chains':len(chains),
             'from':global_start.date().isoformat(),'to':global_end.date().isoformat()},'notes':[
                 'Ретроспективный анализ: часть признаков учитывает весь загруженный период.',
+                'Сумма сравнивается с медианами строго предыдущих положительных исходящих переводов отправителя и входящих получателя в той же валюте (минимум 3). При двух профилях берётся большее отношение; общая медиана используется только при отсутствии обоих профилей.',
                 'Risk Score — приоритет проверки, не вероятность мошенничества.',
                 'Время берётся из CSV без пересчёта часового пояса. При смешанных часовых поясах предварительно приведите даты к единому локальному времени.',
                 'Для строк без времени суток ночные и быстрые транзитные признаки неприменимы; ML использует технический час 00.',

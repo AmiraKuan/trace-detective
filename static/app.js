@@ -161,6 +161,33 @@ function deltaText(delta){
  if(Math.abs(delta)<=1e-8)return '0';
  return (delta>0?'+':'−')+Math.abs(delta).toLocaleString('ru-RU',{maximumSignificantDigits:4});
 }
+const amountSourceLabels={sender:'Личный профиль отправителя (исходящие)',recipient:'Личный профиль получателя (входящие)',currency:'Общая медиана валюты',unavailable:'Нет положительных сумм для сравнения'};
+function amountProfileRows(t){
+ const a=t.amount_context;
+ if(!a)return [];
+ return [['Отправитель · исходящие',a.sender],['Получатель · входящие',a.recipient]];
+}
+function amountProfile(t){
+ const a=t.amount_context;
+ if(!a)return '';
+ const personal=a.source==='sender'||a.source==='recipient',available=a.baseline!==null,flagged=t.signals.includes('large');
+ return '<section class="card explain-card"><div class="card-head"><h2>Персональный профиль суммы</h2><span class="tag '+(flagged?'custom':personal?'good':'off')+'">'+(flagged?'Сработало правило суммы':personal?'Нет сигнала крупной суммы':'Недостаточно личной истории')+'</span></div>'+
+ '<div class="table-scroll"><table class="explain-table"><thead><tr><th>Профиль</th><th>Предыдущие операции</th><th>Медиана</th><th>Сумма / база</th></tr></thead><tbody>'+
+ amountProfileRows(t).map(([label,p])=>'<tr><td>'+esc(label)+'</td><td>'+nfmt(p.count)+'</td><td>'+(p.median===null?'Мало данных':cash(p.median,t.currency))+'</td><td>'+(p.ratio===null?'—':nfmt(p.ratio)+'×')+'</td></tr>').join('')+'</tbody></table></div>'+
+ '<div class="ml-score-line"><span>База сравнения: <b>'+esc(amountSourceLabels[a.source])+'</b></span><span>Отношение для правила и ML: <b>'+(available?nfmt(a.ratio)+'×':'нет базы')+'</b></span></div>'+
+ (available?'<p>Сумма операции: <b>'+cash(t.amount,t.currency)+'</b> · медиана: <b>'+cash(a.baseline,t.currency)+'</b> · порог правила: <b>'+a.large_threshold+'×</b>.</p>':'<p>Нет положительной базы: правило крупной суммы не применяется, для ML используется нейтральное отношение 1.</p>')+
+ (!personal?'<p class="inline-notice">Недостаточно личной истории. Общая медиана валюты по файлу (когда доступна) — предварительный ориентир; большая сумма сама по себе не доказывает аномального поведения клиента.</p>':'<p class="chart-note">Если известны оба профиля, используется большее отношение. Если известен один, берётся только он, без сравнения с общей медианой.</p>')+
+ '<p class="chart-note">Только положительные операции строго раньше текущей в той же валюте; минимум '+a.min_history+' на направление. Знаменатель не ниже '+a.denominator_floor+'. Другие признаки риска продолжают действовать.</p></section>';
+}
+function amountProfileLines(t){
+ const a=t.amount_context;
+ if(!a)return [];
+ return ['Персональный профиль суммы:',...amountProfileRows(t).map(([label,p])=>label+': '+p.count+' предыдущих; медиана '+(p.median===null?'недостаточно данных':p.median+' '+t.currency)+'; отношение '+(p.ratio===null?'—':p.ratio.toFixed(4)+'×')),
+ 'База сравнения: '+amountSourceLabels[a.source]+(a.baseline===null?'':'; '+a.baseline+' '+t.currency+'; отношение '+a.ratio.toFixed(4)+'×'),
+ 'Порог правила: '+a.large_threshold+'×; минимум истории: '+a.min_history+'; знаменатель не ниже '+a.denominator_floor+'. Сравнение по строго предыдущим положительным операциям той же валюты.',
+ ...(a.source==='currency'?['Недостаточно личной истории: общая медиана за весь CSV — предварительный ориентир.']:[]),
+ ...(a.source==='unavailable'?['Нет положительной базы; правило не применяется, отношение ML = 1.']:[])];
+}
 function mlExplanation(t){
  const m=t.ml_explanation,b=t.score_breakdown;
  if(!m||!b)return '';
@@ -174,13 +201,13 @@ function mlExplanation(t){
  (top.length?'<h3 class="explain-subtitle">Что сильнее всего влияло на аномальность при отдельных заменах</h3><div class="ml-top">'+top.map(f=>'<div class="ml-factor"><b>'+esc(f.name)+'</b><div><strong>'+esc(featureValue(f,f.observed))+'</strong><span> вместо '+esc(featureValue(f,f.reference))+'</span></div><small>При замене аномальность снизилась</small></div>').join('')+'</div>':'<p class="inline-notice">Ни одна отдельная замена заметно не уменьшила аномальность. Причина может быть в сочетании признаков; уверенно выделить один фактор нельзя.</p>')+
  '<details class="ml-details"><summary>Все '+m.features.length+' признаков и результаты проверки</summary><div class="table-scroll"><table class="explain-table ml-table"><thead><tr><th>Признак</th><th>Операция</th><th>Типичное</th><th>Изменение оценки модели</th></tr></thead><tbody>'+
  m.features.map(f=>'<tr><td>'+esc(f.name)+'</td><td>'+esc(featureValue(f,f.observed))+'</td><td>'+esc(featureValue(f,f.reference))+'</td><td class="'+(f.delta>1e-8?'positive-delta':'')+'">'+esc(deltaText(f.delta))+'<small>'+ (f.delta>1e-8?' менее необычно':f.delta< -1e-8?' более необычно':' без изменений')+'</small></td></tr>').join('')+
- '</tbody></table></div><p class="chart-note">Исходная оценка decision_function: '+Number(m.decision).toPrecision(6)+'. Положительное изменение означает, что вариант стал менее необычным. Типичное — наблюдаемая нижняя медиана признака по CSV; нормировка суммы использует медиану валюты (минимальный знаменатель 1). День недели и час являются отдельными числовыми признаками. Счётчики связей и операций рассчитаны за весь период файла.</p></details>'+
+ '</tbody></table></div><p class="chart-note">Исходная оценка decision_function: '+Number(m.decision).toPrecision(6)+'. Положительное изменение означает, что вариант стал менее необычным. Типичное — наблюдаемая нижняя медиана признака по CSV; отношение суммы рассчитано по персональному профилю (или общей медиане при недостатке истории; см. карточку профиля). День недели и час являются отдельными числовыми признаками. Счётчики связей и операций рассчитаны за весь период файла.</p></details>'+
  clockWarning+'<p class="chart-note">Это диагностика чувствительности модели, не доказательство причинности. Признаки связаны между собой, изменения не складываются в Risk Score. Статистическая аномалия может быть законной операцией.</p></section>';
 }
 function explanationLines(t){
  const b=t.score_breakdown,m=t.ml_explanation;
  if(!b)return [];
- return ['Расчёт Risk Score:',...b.categories.filter(c=>c.raw).map(c=>data.groups[c.id]+': '+c.raw+' (лимит '+c.cap+') → '+c.applied),
+ return [...amountProfileLines(t),'Расчёт Risk Score:',...b.categories.filter(c=>c.raw).map(c=>data.groups[c.id]+': '+c.raw+' (лимит '+c.cap+') → '+c.applied),
  'До ограничений: '+b.raw+'; после лимитов категорий: '+b.subtotal+'; итог: '+b.score,
  'Без ML: '+b.rules_only+'; фактический вклад ML: +'+b.ml_effect,
  'Isolation Forest: '+(m.status==='flagged'?'статистическая аномалия':m.status==='not_flagged'?'сигнал не обнаружен':m.note),
@@ -266,12 +293,12 @@ function feedbackPanel(){
  '<p class="chart-note">На рассмотрении: '+c.review+'. Для эксперимента требуется минимум 5 подтверждений и 5 ложных тревог. Используются 8 числовых признаков, логистическая регрессия с L2-регуляризацией. Метки не меняют исходный Isolation Forest, Risk Score или results.csv.</p>'+
  '<div class="review-actions">'+(ready?btn('Обучить модель по обратной связи','feedback-train','','primary'):'<button class="button secondary" disabled>Обучить модель по обратной связи</button>')+(c.done?btn('Скачать разметку CSV','feedback-export','','secondary'):'<button class="button secondary" disabled>Скачать разметку CSV</button>')+(reviewRecords.size?btn('Очистить разметку набора','feedback-clear','','ghost'):'')+'</div>'+
  (feedbackModel?'<p class="inline-notice">Обучено на '+feedbackModel.n+' метках ('+feedbackModel.pos+' / '+feedbackModel.neg+'). Экспериментальные индексы непроверенных операций:</p>'+top.map(([id,v])=>'<div class="list-row"><div class="grow"><b>'+esc(id)+'</b><small>Исходный Risk Score: '+txMap.get(id).score+'</small></div><b>'+v+'/100</b>'+btn('Открыть','investigate',id,'ghost')+'</div>').join('')+'<p class="chart-note">Выборка мала и зависит от решений аналитика. Качество не проверено на независимых данных; индекс используется только как демонстрация обучения.</p>':'<p class="chart-note">Модель не обучается автоматически. При изменении разметки предыдущий эксперимент сбрасывается.</p>')+
- '<p class="chart-note">Разметка хранится только в этом браузере; экспорт содержит идентификатор операции, решение и числовые признаки. Используйте только обезличенные данные.</p></section>';
+ '<p class="chart-note">Разметка хранится только в этом браузере; экспорт содержит идентификатор операции, решение, текущие числовые признаки и версию признаков. Сохранённые решения остаются при обновлении расчёта. Используйте только обезличенные данные.</p></section>';
 }
 function feedbackCsv(){
  const safe=s=>csvField(/^(?:\s*[=+@\-]|[\t\r\n])/.test(String(s))?"'"+s:s);
- const header=['TRANSACTION_ID','LABEL','REVIEWED_AT','RISK_AT_REVIEW','ML_MODE_AT_REVIEW','NOTE',...data.ml_config.features.map((f,i)=>[0,3,4].includes(i)?'log1p_'+f.id:f.id)];
- const rows=[...reviewRecords.values()].filter(r=>r.label==='fraud'||r.label==='clear').map(r=>[safe(r.id),r.label==='fraud'?1:0,safe(r.at),r.score??'',safe(r.mode),safe(r.note),...txMap.get(r.id).learning_features]);
+ const header=['TRANSACTION_ID','LABEL','REVIEWED_AT','RISK_AT_REVIEW','ML_MODE_AT_REVIEW','NOTE','FEATURE_VERSION',...data.ml_config.features.map((f,i)=>i===0?'log1p_amount_ratio_personal_or_currency':[3,4].includes(i)?'log1p_'+f.id:f.id)];
+ const rows=[...reviewRecords.values()].filter(r=>r.label==='fraud'||r.label==='clear').map(r=>[safe(r.id),r.label==='fraud'?1:0,safe(r.at),r.score??'',safe(r.mode),safe(r.note),data.ml_config.feature_version,...txMap.get(r.id).learning_features]);
  return header.join(',')+'\n'+rows.map(row=>row.join(',')).join('\n')+'\n';
 }
 function investigation(){
@@ -281,7 +308,7 @@ function investigation(){
  '<div class="invest-grid"><aside class="card queue"><h3>Очередь проверки</h3><input class="field" id="queue-search" placeholder="ID или счёт" value="'+esc(filters.queueSearch)+'">'+reviewFilter('queue-review',filters.queueReview)+'<div id="queue-items"></div></aside><div class="stack">'+
  '<section class="card score-card"><div><div class="eyebrow">ОПЕРАЦИЯ '+esc(t.id)+'</div><h2>'+cash(t.amount,t.currency)+'</h2><div class="flow-line">'+accountChip(t.sender)+sym('arrow')+accountChip(t.recipient)+'</div><p class="muted" style="margin-top:8px">'+esc(t.time)+(t.geo?' · '+esc(t.geo):'')+'</p></div><div><div class="score-big '+t.level+'-text">'+t.score+'<small>/100</small></div>'+tag(t.level)+'</div></section>'+reviewPanel(t)+
  '<div class="grid2" style="margin:0"><section class="card"><div class="card-head"><h2>Причины оценки</h2></div><div class="reasons-list">'+t.reasons.map(r=>'<div class="reason-card"><span data-icon>'+icon('info')+'</span><span>'+esc(r)+'</span></div>').join('')+'</div></section><section class="card"><div class="card-head"><h2>Профиль аномалий</h2><small>Баллы по категориям</small></div>'+categories(t)+'<p class="chart-note">Сумма ограничена 100; категории имеют собственные пределы.</p></section></div>'+
- scoreCalculation(t)+mlExplanation(t)+
+ amountProfile(t)+scoreCalculation(t)+mlExplanation(t)+
  '<section class="card"><div class="card-head"><div><h2>Хронология связанных операций</h2><p class="muted">'+related.length+' операций · '+Object.entries(totals).map(([c,v])=>cash(v,c)).join(' · ')+' (сумма операций, не уникальные средства)</p></div>'+btn(sym('network')+' Открыть граф','graph',t.sender,'ghost')+'</div>'+
  '<div class="timeline">'+related.slice(0,100).map(q=>'<div class="timeline-item '+(q.id===t.id?'selected':'')+'"><span class="risknum '+q.level+'">'+q.score+'</span><b>'+esc(q.sender)+' → '+esc(q.recipient)+' · '+cash(q.amount,q.currency)+'</b><small>'+esc(q.time)+' · <button class="text-button" data-action="investigate" data-id="'+esc(q.id)+'">'+esc(q.id)+'</button></small></div>').join('')+'</div>'+
  (related.length>100?'<p class="muted">Показаны первые 100 связанных операций.</p>':'')+
@@ -342,6 +369,8 @@ function modelSettingsLines(){
  'ML-сигналов: '+c.flagged_count+' из '+data.stats.count,
  'Параметры Isolation Forest: n_estimators='+c.n_estimators+'; random_state='+c.random_state+'; max_samples='+c.max_samples+'; минимум строк='+c.min_rows+
  '; признаки='+c.features.length+'; вклад в риск до '+c.max_points+' баллов',
+ 'Профиль суммы: отдельные медианы прежних исходящих и входящих переводов той же валюты (минимум '+c.amount_profile.min_history+'); максимум отношений по доступным профилям; общая медиана только при отсутствии обоих. Порог крупной суммы: '+c.amount_profile.large_threshold+'×.',
+ 'Версия признаков: '+c.feature_version,
  'Число отмеченных аномалий может отличаться от целевой доли; это не вероятность мошенничества.'];
 }
 function nonstandardWarning(){
@@ -363,7 +392,7 @@ function modelPanel(){
  '<p class="muted">Risk Score — сумма весов сработавших правил и ML-сигнала с лимитами категорий и пределом 100. Это приоритет проверки, не вероятность мошенничества.</p>'+
  '<div class="model-params">'+rows.map(([k,v])=>'<div class="list-row"><span class="grow muted">'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('')+'</div>'+
  '<p class="chart-note">Чувствительность задаёт целевую долю ML-аномалий, а не вероятность мошенничества. Фактическое число может отличаться из-за совпадения оценок. Веса правил не меняются.</p>'+
- '<details class="method-details"><summary>8 числовых признаков Isolation Forest</summary><ul class="method-steps">'+c.features.map(f=>'<li>'+esc(f.name)+'</li>').join('')+'</ul><p class="chart-note">Модель обучается на текущем CSV без разметки. В расследовании показана локальная проверка замены каждого признака типичным значением. Точность не измерена без проверенной разметки.</p></details>'+
+ '<details class="method-details"><summary>8 числовых признаков Isolation Forest</summary><ul class="method-steps">'+c.features.map(f=>'<li>'+esc(f.name)+'</li>').join('')+'</ul><p class="chart-note">Сумма нормируется по персональному профилю исходящих переводов отправителя и входящих получателя за предшествующий период в той же валюте. При недостатке обоих профилей — по общей медиане валюты. Модель обучается на текущем CSV без разметки. В расследовании показана локальная проверка замены каждого признака типичным значением. Точность не измерена без проверенной разметки.</p></details>'+
  '<div class="report-actions">'+btn('Настройки нового анализа','configure')+'</div></section>';
 }
 function reports(){
