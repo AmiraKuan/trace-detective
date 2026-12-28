@@ -3,9 +3,9 @@ from wsgiref.util import setup_testing_defaults
 from app import app
 from engine import demo_csv
 
-def call(path,method='GET',payload=None):
+def call(path,method='GET',payload=None,query=''):
     env={};setup_testing_defaults(env)
-    env['PATH_INFO']=path;env['REQUEST_METHOD']=method
+    env['PATH_INFO']=path;env['REQUEST_METHOD']=method;env['QUERY_STRING']=query
     raw=json.dumps(payload).encode('utf-8') if payload is not None else b''
     env['CONTENT_LENGTH']=str(len(raw));env['wsgi.input']=io.BytesIO(raw)
     seen={}
@@ -36,3 +36,16 @@ class ApiTest(unittest.TestCase):
     def test_mapping(self):
         r=call('/api/analyze','POST',{'csv':'x;y;z;a;b\n1;A;B;100;2026-11-01 10:00\n','mapping':{'id':'x','sender':'y','recipient':'z','amount':'a','time':'b'}})
         self.assertEqual(r['status'],'200 OK')
+    def test_sensitivity_api(self):
+        raw=demo_csv()
+        for mode in ('low','high'):
+            demo=call('/api/demo',query='ml_sensitivity='+mode)
+            upload=call('/api/analyze','POST',{'csv':raw,'ml_sensitivity':mode})
+            self.assertEqual(demo['status'],'200 OK')
+            self.assertEqual(upload['status'],'200 OK')
+            d,u=[json.loads(r['body']) for r in (demo,upload)]
+            self.assertEqual(d['ml_config']['mode'],mode)
+            self.assertEqual(d['ml_config'],u['ml_config'])
+            self.assertEqual([t['score'] for t in d['transactions']],[t['score'] for t in u['transactions']])
+        self.assertEqual(call('/api/demo',query='ml_sensitivity=invalid')['status'],'400 Bad Request')
+        self.assertEqual(call('/api/analyze','POST',{'csv':raw,'ml_sensitivity':'invalid'})['status'],'400 Bad Request')

@@ -56,9 +56,20 @@ async function api(url,options){
  if(!response.ok){const e=new Error(result.error||'Ошибка запроса');e.headers=result.headers||[];throw e}
  return result;
 }
+const sensitivityHelp={
+ low:'Низкая чувствительность: модель ориентируется примерно на 2% наиболее необычных операций.',
+ standard:'Стандартная настройка для воспроизводимого конкурсного анализа: около 5% наиболее необычных операций.',
+ high:'Высокая чувствительность: модель ориентируется примерно на 10% наиболее необычных операций; очередь проверки может увеличиться.'
+};
+function updateSensitivity(){
+ const mode=$('#ml-sensitivity');
+ mode.disabled=!$('#ml').checked;
+ $('#sensitivity-help').textContent=mode.disabled?'ML отключён: Risk Score рассчитывается только по правилам.':sensitivityHelp[mode.value]+' Фактическая доля может отличаться при совпадении оценок. Веса правил не меняются.';
+}
+function currentSettings(){return {ml:$('#ml').checked,ml_sensitivity:$('#ml-sensitivity').value}}
 async function loadDemo(){
  $('#main').innerHTML='<div class="loading"><div class="spinner"></div>Анализируем демонстрационные данные…</div>';
- try{setData(await api('/api/demo?ml='+($('#ml').checked?'1':'0')),'Демо-данные',true)}
+ try{const settings=currentSettings();setData(await api('/api/demo?ml='+(settings.ml?'1':'0')+'&ml_sensitivity='+encodeURIComponent(settings.ml_sensitivity)),'Демо-данные',true)}
  catch(e){$('#main').innerHTML='<div class="card"><h2>Ошибка запуска</h2><p class="error">'+esc(e.message)+'</p>'+btn('Повторить','demo')+'</div>'}
 }
 function navigate(p){
@@ -89,6 +100,7 @@ function overview(){
  const st=data.stats,total=Object.entries(st.totals).map(([c,v])=>cash(v,c)).join(' · ');
  return header('Обзор операций','Период наблюдения: '+esc(st.from)+' — '+esc(st.to),dlBtn())+
  (isDemo?notice('Демонстрационный набор: 1000 искусственных транзакций. Для конкурса загрузите файл организаторов.'):notice('Анализ завершён: <b>'+esc(sourceName)+'</b>. Риск — приоритет ручной проверки, а не вердикт о мошенничестве.'))+
+ '<div class="model-strip"><div><b>Модель риска</b><span>'+esc(data.ml_status)+(data.ml_config.active?' · '+esc(data.ml_config.mode_name)+' чувствительность · '+data.ml_config.flagged_count+' ML-сигналов':'')+'</span></div>'+btn('Как рассчитывается риск?','page','reports','ghost')+'</div>'+
  '<div class="grid4">'+metric('Всего транзакций',nfmt(st.count),'transactions')+metric('Счетов',nfmt(st.accounts),'accounts')+metric('Общая сумма',total,'money')+metric('Высокий риск',nfmt(st.levels.high||0),'warning','red',nfmt((st.levels.high||0)/st.count*100)+'%')+'</div>'+
  '<div class="grid-main"><section class="card"><div class="card-head"><div><h2>Активность операций</h2><p class="muted">Количество переводов за период</p></div>'+sym('clock')+'</div>'+activityChart()+'</section><section class="card"><div class="card-head"><div><h2>Уровни риска</h2><p class="muted">Распределение всех операций</p></div></div>'+donut()+'</section></div>'+
  '<div class="grid-main"><div class="card"><div class="card-head"><div><h2>Требуют внимания</h2><p class="muted">Приоритетные операции</p></div>'+btn('Все операции '+sym('arrow'),'page','transactions','ghost')+'</div>'+
@@ -106,8 +118,8 @@ function renderTransactions(){
  let q=filters.txSearch.toLowerCase(),arr=sorted.filter(t=>(filters.risk==='all'||t.level===filters.risk)&&(filters.rule==='all'||t.signals.includes(filters.rule))&&[t.id,t.sender,t.recipient,t.geo].some(x=>x.toLowerCase().includes(q)));
  if(filters.sort==='scoreAsc')arr.sort((a,b)=>a.score-b.score);if(filters.sort==='time')arr.sort((a,b)=>b.time.localeCompare(a.time));if(filters.sort==='amount')arr.sort((a,b)=>b.amount-a.amount);
  filters.txPage=Math.min(filters.txPage,Math.max(1,Math.ceil(arr.length/pageSize)));
- $('#tx-table').innerHTML='<div class="table-scroll"><table><thead><tr><th>ID / время</th><th>Отправитель</th><th>Получатель</th><th>Сумма</th><th>Риск</th><th>Причины</th><th></th></tr></thead><tbody>'+
- arr.slice((filters.txPage-1)*pageSize,filters.txPage*pageSize).map(t=>'<tr><td class="id">'+esc(t.id)+'<br><small>'+esc(t.time)+'</small></td><td>'+accountChip(t.sender)+'</td><td>'+accountChip(t.recipient)+'</td><td class="amount">'+cash(t.amount,t.currency)+'</td><td>'+risk(t.score,t.level)+bar(t.score,t.level)+'</td><td class="reasons">'+esc(t.reasons[0])+(t.reasons.length>1?' <small>+'+(t.reasons.length-1)+'</small>':'')+'</td><td>'+btn('Подробнее','investigate',t.id,'ghost')+'</td></tr>').join('')+
+ $('#tx-table').innerHTML='<div class="table-scroll"><table><thead><tr><th>ID / время</th><th>Отправитель</th><th>Получатель</th><th>Сумма</th><th>Риск</th><th>Правила + ML</th><th>Причины</th><th></th></tr></thead><tbody>'+
+ arr.slice((filters.txPage-1)*pageSize,filters.txPage*pageSize).map(t=>'<tr><td class="id">'+esc(t.id)+'<br><small>'+esc(t.time)+'</small></td><td>'+accountChip(t.sender)+'</td><td>'+accountChip(t.recipient)+'</td><td class="amount">'+cash(t.amount,t.currency)+'</td><td>'+risk(t.score,t.level)+bar(t.score,t.level)+'</td><td class="risk-components"><b>'+t.score_breakdown.rules_only+'</b> <span class="ml-points">+'+t.score_breakdown.ml_effect+'</span><small>'+ (t.ml_explanation.status==='flagged'?'ML-аномалия':t.ml_explanation.status==='unavailable'?'ML не применён':'Нет ML-сигнала')+'</small></td><td class="reasons">'+esc(t.reasons[0])+(t.reasons.length>1?' <small>+'+(t.reasons.length-1)+'</small>':'')+'</td><td>'+btn('Подробнее','investigate',t.id,'ghost')+'</td></tr>').join('')+
  '</tbody></table>'+(!arr.length?'<div class="empty">Нет операций по заданным фильтрам.</div>':'')+'</div>'+pagination(arr.length,filters.txPage,'tx');
 }
 function accounts(){
@@ -238,20 +250,50 @@ function assistantAnswer(q){
  return '<p>Risk Score — приоритет проверки, не вероятность мошенничества. Низкий: 0–39, средний: 40–69, высокий: 70–100. Решение всегда принимает человек.</p>'
 }
 function savingAnswer(m){m=Number(m);if(!Number.isFinite(m)||m<1||m>120)return '<p class="error">Выберите от 1 до 120 минут.</p>';const high=data.stats.levels.high||0,all=data.stats.count;return '<div class="list-row"><span class="grow">Полная очередь</span><b>'+nfmt(all*m/60)+' ч</b></div><div class="list-row"><span class="grow">Первая очередь ('+high+' операций)</span><b>'+nfmt(high*m/60)+' ч</b></div><div class="list-row"><span class="grow">Перераспределённое время</span><b class="low-text">'+nfmt((all-high)*m/60)+' ч</b></div>'}
+function modelSettingsLines(){
+ const c=data.ml_config;
+ return ['ML: '+data.ml_status,'Чувствительность: '+c.mode_name+' (режим '+c.mode+'); contamination: '+c.contamination,
+ 'ML-сигналов: '+c.flagged_count+' из '+data.stats.count,
+ 'Параметры Isolation Forest: n_estimators='+c.n_estimators+'; random_state='+c.random_state+'; max_samples='+c.max_samples+'; минимум строк='+c.min_rows+
+ '; признаки='+c.features.length+'; вклад в риск до '+c.max_points+' баллов',
+ 'Число отмеченных аномалий может отличаться от целевой доли; это не вероятность мошенничества.'];
+}
+function nonstandardWarning(){
+ const c=data.ml_config;
+ return !c.active||c.mode!=='standard'?'<p class="inline-notice config-warning">Текущая конфигурация отличается от стандартного активного ML. Экспорт соответствует текущему анализу; укажите конфигурацию в конкурсном отчёте.</p>':'';
+}
+function modelPanel(){
+ const c=data.ml_config;
+ const rows=[
+ ['ML-модуль',data.ml_status],
+ ['Чувствительность',c.active?c.mode_name+' · около '+nfmt(c.contamination*100)+'% аномалий':c.mode_name+' (не применена)'],
+ ['contamination (целевая доля)',c.contamination],
+ ['Выявлено ML-аномалий',c.flagged_count+' из '+nfmt(data.stats.count)],
+ ['Деревья (n_estimators)',c.n_estimators],['Фиксированный seed',c.random_state],['Выборка на дерево',c.max_samples+' (до 256)'],
+ ['Минимум строк для ML',c.min_rows],['Максимальный вес ML',c.max_points+' баллов'],
+ ['Доступные сигналы',data.rules.filter(r=>r.available).length+' / '+data.rules.length]
+ ];
+ return '<section class="card model-card" id="model-method"><div class="card-head"><h2>Модель риска</h2>'+sym('shield')+'</div>'+
+ '<p class="muted">Risk Score — сумма весов сработавших правил и ML-сигнала с лимитами категорий и пределом 100. Это приоритет проверки, не вероятность мошенничества.</p>'+
+ '<div class="model-params">'+rows.map(([k,v])=>'<div class="list-row"><span class="grow muted">'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('')+'</div>'+
+ '<p class="chart-note">Чувствительность задаёт целевую долю ML-аномалий, а не вероятность мошенничества. Фактическое число может отличаться из-за совпадения оценок. Веса правил не меняются.</p>'+
+ '<details class="method-details"><summary>8 числовых признаков Isolation Forest</summary><ul class="method-steps">'+c.features.map(f=>'<li>'+esc(f.name)+'</li>').join('')+'</ul><p class="chart-note">Модель обучается на текущем CSV без разметки. В расследовании показана локальная проверка замены каждого признака типичным значением. Точность не измерена без проверенной разметки.</p></details>'+
+ '<div class="report-actions">'+btn('Настройки нового анализа','configure')+'</div></section>';
+}
 function reports(){
- const rulesHtml=Object.entries(data.groups).map(([k,name])=>'<div class="rule-category"><h2>'+esc(name)+'</h2><div class="report-grid">'+data.rules.filter(r=>r.category===k).map(r=>'<section class="rule-card"><div class="top"><h3>'+esc(r.name)+'</h3><span class="tag '+(r.available?'good':'off')+'">'+(r.available?'Активен':'Нет данных')+'</span></div><div class="meta">'+(r.custom?'<span class="tag custom">Свой признак</span>':'')+'<span class="muted">Найдено: '+r.hits+'</span></div><p>'+esc(r.note||'Сигнал учитывается вместе с остальными признаками; лимит категории '+data.caps[k]+' баллов.')+'</p>'+(r.hits?'<button class="text-button" data-action="rule" data-id="'+r.id+'">Посмотреть совпадения →</button>':'')+'</section>').join('')+'</div></div>').join('');
+ const rulesHtml=Object.entries(data.groups).map(([k,name])=>'<div class="rule-category"><h2>'+esc(name)+'</h2><div class="report-grid">'+data.rules.filter(r=>r.category===k).map(r=>'<section class="rule-card"><div class="top"><h3>'+esc(r.name)+'</h3><span class="tag '+(r.available?'good':'off')+'">'+(r.available?'Активен':'Нет данных')+'</span></div><div class="meta">'+(r.custom?'<span class="tag custom">Свой признак</span>':'')+'<span class="muted">Найдено: '+r.hits+'</span><span class="rule-weight">+'+r.weight+' баллов до лимита</span></div><p>'+esc(r.note||'Сигнал учитывается вместе с остальными признаками; лимит категории '+data.caps[k]+' баллов.')+'</p>'+(r.hits?'<button class="text-button" data-action="rule" data-id="'+r.id+'">Посмотреть совпадения →</button>':'')+'</section>').join('')+'</div></div>').join('');
  return header('Правила и экспорт','Прозрачность модели и подготовка конкурсных материалов.',dlBtn())+
- '<div class="grid2"><section class="card"><div class="card-head"><h2>Конкурсный results.csv</h2>'+sym('download')+'</div><p class="muted">Ровно две колонки: TRANSACTION_ID, RISK_SCORE. Порядок строк сохраняется, оценки совпадают с интерфейсом.</p><p class="inline-notice">'+data.stats.count+' операций · '+(isDemo?'демонстрационный набор, не для сдачи':data.stats.count===1000?'размер соответствует требованиям кейса':'проверьте: требуется 1000 операций')+'</p><div class="report-actions" style="margin-top:14px">'+dlBtn()+btn(sym('file')+' Отчёт анализа','summary')+'</div></section><section class="card"><div class="card-head"><h2>Модель риска</h2>'+sym('shield')+'</div><div class="list-row"><div class="grow">ML-модуль<small>'+esc(data.ml_status)+'</small></div></div><div class="list-row"><div class="grow">Проверяемые признаки</div><b>'+data.rules.filter(r=>r.available).length+' / '+data.rules.length+'</b></div><p class="muted" style="margin-top:12px">В расследовании доступен точный расчёт Risk Score и локальная проверка признаков Isolation Forest. Точность не измерена без проверенной разметки.</p></section></div>'+
+ '<div class="grid2 model-report-grid"><section class="card"><div class="card-head"><h2>Конкурсный results.csv</h2>'+sym('download')+'</div><p class="muted">Ровно две колонки: TRANSACTION_ID, RISK_SCORE. Порядок строк сохраняется, оценки совпадают с интерфейсом.</p><p class="inline-notice">'+data.stats.count+' операций · '+(isDemo?'демонстрационный набор, не для сдачи':data.stats.count===1000?'размер соответствует требованиям кейса':'проверьте: требуется 1000 операций')+'</p>'+nonstandardWarning()+'<div class="report-actions" style="margin-top:14px">'+dlBtn()+btn(sym('file')+' Отчёт анализа','summary')+'</div></section>'+modelPanel()+'</div>'+
  analystPanel()+'<section class="card section-gap"><div class="card-head"><h2>Доступность данных</h2></div><div class="report-grid" style="margin:0">'+Object.entries(data.mapping).map(([k,v])=>'<div class="list-row"><span class="grow muted">'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('')+'</div><p class="chart-note">Если география или возвраты отсутствуют в CSV, соответствующие признаки отключаются. Ничего не додумывается.</p></section>'+
  '<div class="notice">'+sym('info')+'<span>'+data.notes.map(esc).join(' ')+'</span></div>'+rulesHtml;
 }
 function csvField(s){s=String(s);return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
 function download(name,text,kind='text/plain;charset=utf-8'){const url=URL.createObjectURL(new Blob([text],{type:kind}));const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000)}
-function exportCsv(){download('results.csv','TRANSACTION_ID,RISK_SCORE\n'+data.transactions.map(t=>csvField(t.id)+','+t.score).join('\n')+'\n','text/csv;charset=utf-8');toast(isDemo?'Скачан демонстрационный results.csv — не для сдачи.':'results.csv скачан. Добавьте файл в корень репозитория.')}
+function exportCsv(){download('results.csv','TRANSACTION_ID,RISK_SCORE\n'+data.transactions.map(t=>csvField(t.id)+','+t.score).join('\n')+'\n','text/csv;charset=utf-8');toast(isDemo?'Скачан демонстрационный results.csv — не для сдачи.':nonstandardWarning()?'results.csv скачан. Запишите нестандартную конфигурацию ML в отчёте.':'results.csv скачан. Добавьте файл в корень репозитория.')}
 function exportCase(id){let t=txMap.get(id);if(!t)return;download('case_'+id.replace(/[^a-zA-Z0-9_-]/g,'_')+'.txt',[
- 'TRACE Detective — расследование',isDemo?'Демонстрационные данные':sourceName,'Операция: '+t.id,'Отправитель: '+t.sender,'Получатель: '+t.recipient,'Сумма: '+t.amount+' '+t.currency,'Risk Score: '+t.score+'/100','Статус: '+(statuses[id]||'Ожидает проверки'),'Причины: '+t.reasons.join('; '),'Все сигналы: '+t.signals.map(k=>rulesMap.get(k).name+' (+'+rulesMap.get(k).weight+' до лимита): '+t.details[k]).join('; '),...explanationLines(t),'Хронология:',...relevant(t).map(q=>q.time+' | '+q.id+' | '+q.sender+' → '+q.recipient+' | '+q.amount+' '+q.currency),conclusion(t),'Риск — не доказательство мошенничества.'].join('\n'));toast('Отчёт скачан.')
+ 'TRACE Detective — расследование',isDemo?'Демонстрационные данные':sourceName,'Операция: '+t.id,'Отправитель: '+t.sender,'Получатель: '+t.recipient,'Сумма: '+t.amount+' '+t.currency,'Risk Score: '+t.score+'/100',...modelSettingsLines(),'Статус: '+(statuses[id]||'Ожидает проверки'),'Причины: '+t.reasons.join('; '),'Все сигналы: '+t.signals.map(k=>rulesMap.get(k).name+' (+'+rulesMap.get(k).weight+' до лимита): '+t.details[k]).join('; '),...explanationLines(t),'Хронология:',...relevant(t).map(q=>q.time+' | '+q.id+' | '+q.sender+' → '+q.recipient+' | '+q.amount+' '+q.currency),conclusion(t),'Риск — не доказательство мошенничества.'].join('\n'));toast('Отчёт скачан.')
 }
-function summary(){download('trace_report.txt',['TRACE Detective — отчёт',isDemo?'ДЕМО: искусственный набор':sourceName,'Период: '+data.stats.from+' — '+data.stats.to,'Всего операций: '+data.stats.count,'Счетов: '+data.stats.accounts,'Высокий риск: '+(data.stats.levels.high||0),'Цепочек: '+data.stats.chains,'Модель: '+data.ml_status,'Сигналы:',...data.rules.map(r=>{const t=data.transactions.find(t=>t.signals.includes(r.id));return r.name+': '+r.hits+(t?' | пример: '+t.id+' — '+t.details[r.id]:'') }),...data.notes].join('\n'));toast('Сводный отчёт скачан.')}
+function summary(){download('trace_report.txt',['TRACE Detective — отчёт',isDemo?'ДЕМО: искусственный набор':sourceName,'Период: '+data.stats.from+' — '+data.stats.to,'Всего операций: '+data.stats.count,'Счетов: '+data.stats.accounts,'Высокий риск: '+(data.stats.levels.high||0),'Цепочек: '+data.stats.chains,...modelSettingsLines(),'Сигналы:',...data.rules.map(r=>{const t=data.transactions.find(t=>t.signals.includes(r.id));return r.name+': '+r.hits+(t?' | пример: '+t.id+' — '+t.details[r.id]:'') }),...data.notes].join('\n'));toast('Сводный отчёт скачан.')}
 function graph(id){if(!accountMap.has(id)){toast('Счёт не найден.');return}graphCenter=id;chainIndex=-1;zoom=1;graphOffset=[0,0];navigate('network')}
 function investigate(id){if(!txMap.has(id))return;selected=id;navigate('investigation')}
 document.addEventListener('click',e=>{
@@ -269,7 +311,7 @@ document.addEventListener('click',e=>{
  case 'reset-view':zoom=1;graphOffset=[0,0];updateGraphTransform();break;
  case 'clear-chain':chainIndex=-1;render();break;
  case 'chain':chainIndex=Number(id);graphCenter=data.chains[chainIndex].accounts[0];zoom=1;graphOffset=[0,0];render();break;
- case 'demo':loadDemo();break;
+ case 'demo':loadDemo();break;case 'configure':$('#upload-dialog').showModal();break;
  }
 });
 document.addEventListener('input',e=>{
@@ -295,6 +337,8 @@ document.addEventListener('pointermove',e=>{if(!dragging)return;const svg=$('#gr
 document.addEventListener('pointerup',()=>dragging=null);document.addEventListener('pointercancel',()=>dragging=null);
 $('#menu').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
 $('#upload').addEventListener('click',()=>$('#upload-dialog').showModal());
+$('#ml').addEventListener('change',updateSensitivity);
+$('#ml-sensitivity').addEventListener('change',updateSensitivity);
 $('#file').addEventListener('change',e=>readFile(e.target.files[0]));
 $('#drop').addEventListener('dragover',e=>{e.preventDefault();$('#drop').classList.add('drag')});$('#drop').addEventListener('dragleave',()=>$('#drop').classList.remove('drag'));$('#drop').addEventListener('drop',e=>{e.preventDefault();$('#drop').classList.remove('drag');readFile(e.dataTransfer.files[0])});
 async function readFile(file){if(!file||busy)return;pendingCsv='';pendingName='';pendingHeaders=[];$('#mapping').innerHTML='';$('#upload-error').textContent='';$('#analyze').disabled=true;
@@ -307,7 +351,7 @@ const mappingFields={id:'ID транзакции *',sender:'Отправител
 function showMapping(headers){pendingHeaders=headers;$('#mapping').innerHTML='<div class="eyebrow" style="margin-top:16px">СОПОСТАВЛЕНИЕ КОЛОНОК</div><div class="mapping-grid">'+Object.entries(mappingFields).map(([k,name])=>'<label>'+name+'<select class="field" data-mapping="'+k+'"><option value="">Авто / отсутствует</option>'+headers.map(h=>'<option value="'+esc(h)+'">'+esc(h)+'</option>').join('')+'</select></label>').join('')+'</div>'}
 $('#analyze').addEventListener('click',async()=>{if(!pendingCsv||busy)return;busy=true;$('#analyze').disabled=true;$('#analyze').textContent='Анализируем…';$('#upload-error').textContent='';
  const mapping={};document.querySelectorAll('[data-mapping]').forEach(s=>{if(s.value)mapping[s.dataset.mapping]=s.value});
- try{const r=await api('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csv:pendingCsv,mapping,ml:$('#ml').checked})});setData(r,pendingName,false);$('#upload-dialog').close();toast('Анализ завершён: '+r.stats.count+' операций.')}
+ try{const r=await api('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csv:pendingCsv,mapping,...currentSettings()})});setData(r,pendingName,false);$('#upload-dialog').close();toast('Анализ завершён: '+r.stats.count+' операций.')}
  catch(e){$('#upload-error').textContent=e.message;if(e.headers?.length&&!pendingHeaders.length)showMapping(e.headers)}
  finally{busy=false;$('#analyze').disabled=false;$('#analyze').textContent='Начать анализ'}
 });

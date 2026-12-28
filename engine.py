@@ -147,6 +147,12 @@ def repeated_digits(d):
     return len(s)>=4 and any(len(set(s))>1 and s==(''.join(s[i%p] for i in range(len(s)))) for p in (2,3) if len(s)>=2*p) or len(s)>=4 and len(set(s))==1
 
 # Human-readable names in exactly the same order as the original ML input.
+ML_SENSITIVITY = {'low': 0.02, 'standard': 0.05, 'high': 0.10}
+ML_MODE_NAMES = {'low': 'Низкая', 'standard': 'Стандартная', 'high': 'Высокая'}
+ML_ESTIMATORS = 100
+ML_SEED = 42
+ML_MIN_ROWS = 50
+
 ML_FEATURES = (
     ('amount_ratio','Сумма относительно медианы валюты'),
     ('hour','Час операции'), ('weekday','День недели'),
@@ -213,7 +219,10 @@ def score_breakdown(groups):
             'category_reduction':raw-subtotal,'final_reduction':subtotal-score,
             'rules_only':rules_only,'ml_effect':score-rules_only,'score':score}
 
-def analyze(raw, mapping=None, use_ml=True):
+def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
+    if not isinstance(ml_sensitivity,str) or ml_sensitivity not in ML_SENSITIVITY:
+        raise DataError('Неизвестный режим чувствительности ML. Выберите low, standard или high.')
+    contamination=ML_SENSITIVITY[ml_sensitivity]
     rows,actual=read_csv(raw,mapping)
     ordered=sorted(rows,key=lambda t:(t['dt'],t['id']))
     outgoing=defaultdict(list); incoming=defaultdict(list); activity=defaultdict(list)
@@ -357,13 +366,13 @@ def analyze(raw, mapping=None, use_ml=True):
             for t in edges[a,b]: add(t,'cluster',f'У отправителя и получателя {len(common)} общих соседей в графе переводов.')
     # Optional statistical signal, including rule count, trained without fraud labels.
     ml_status='Отключён'
-    if use_ml and len(rows)>=50:
+    if use_ml and len(rows)>=ML_MIN_ROWS:
         try:
             from sklearn.ensemble import IsolationForest
             features=[[math.log1p(t['amount']/max(1,med_currency[t['currency']])),t['dt'].hour,
                        t['dt'].weekday(),math.log1p(len(outgoing[t['sender']])),math.log1p(len(incoming[t['recipient']])),
                        len(neighbors[t['sender']]),len(neighbors[t['recipient']]),len(t['signals'])] for t in rows]
-            model=IsolationForest(n_estimators=100,contamination=.05,random_state=42,n_jobs=1)
+            model=IsolationForest(n_estimators=ML_ESTIMATORS,contamination=contamination,random_state=ML_SEED,n_jobs=1)
             labels=model.fit_predict(features)
             explanations=explain_ml(model,features,labels)
             for t,label,explanation in zip(rows,labels,explanations):
@@ -375,7 +384,7 @@ def analyze(raw, mapping=None, use_ml=True):
                     add(t,'ml',detail)
             ml_status='Активен · Isolation Forest'
         except ImportError: ml_status='Недоступен: установите scikit-learn'
-    elif use_ml: ml_status='Недостаточно строк для ML (нужно 50)'
+    elif use_ml: ml_status=f'Недостаточно строк для ML (нужно {ML_MIN_ROWS})'
     out=[]; by_id={}; hits=Counter()
     for t in rows:
         groups=Counter()
@@ -421,7 +430,14 @@ def analyze(raw, mapping=None, use_ml=True):
     totals=defaultdict(float); days=Counter();weekdays=Counter()
     for t in rows: totals[t['currency']]+=t['amount'];days[t['dt'].date().isoformat()]+=1;weekdays[t['dt'].weekday()]+=1
     return {'transactions':out,'accounts':accounts,'chains':chains,'rules':rule_list,'groups':GROUPS,'caps':CAPS,
-            'mapping':actual,'ml_status':ml_status,'stats':{'count':len(rows),'accounts':len(accounts),
+            'mapping':actual,'ml_status':ml_status,
+            'ml_config':{'requested':use_ml,'active':ml_status.startswith('Активен'),
+                         'mode':ml_sensitivity,'mode_name':ML_MODE_NAMES[ml_sensitivity],
+                         'contamination':contamination,'n_estimators':ML_ESTIMATORS,
+                         'random_state':ML_SEED,'min_rows':ML_MIN_ROWS,'max_samples':'auto',
+                         'features':[{'id':key,'name':name} for key,name in ML_FEATURES],
+                         'flagged_count':hits['ml'],'max_points':RULES['ml'][1]},
+            'stats':{'count':len(rows),'accounts':len(accounts),
             'totals':dict(totals),'levels':dict(Counter(t['level'] for t in out)),'high_accounts':sum(a['score']>=70 for a in accounts),
             'days':sorted(days.items()),'weekdays':[weekdays[i] for i in range(7)],'chains':len(chains),
             'from':global_start.date().isoformat(),'to':global_end.date().isoformat()},'notes':[

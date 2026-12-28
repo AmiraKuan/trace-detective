@@ -29,3 +29,26 @@
 .ml-table td small{display:block;text-align:right;white-space:normal}
 .positive-delta{color:var(--accent)}
 @media(max-width:420px){.score-equation{gap:5px}.score-equation>div{padding:9px 6px}.score-equation small{font-size:10px;min-height:37px}.score-equation b{font-size:23px}.ml-score-line{gap:6px}.explain-table th,.explain-table td{padding:7px 6px}}
+
+/* Analysis settings and visible model methodology. */
+.analysis-setup{display:grid;gap:10px;background:#101725;border:1px solid var(--line);border-radius:11px;padding:14px;margin-top:15px}
+.analysis-setup h3{font-size:14px}
+.method-details{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:4px 0;color:var(--muted);font-size:12px}
+.method-details summary{cursor:pointer;color:var(--text);font-weight:650}
+.method-steps{padding-left:20px;margin:10px 0 0;display:grid;gap:7px;font-size:12px;line-height:1.55}
+.sensitivity-label{font-size:12px;font-weight:650;color:var(--text);margin-top:3px}
+.analysis-setup .field{width:100%;max-width:100%}
+.analysis-setup .chart-note{margin:0;font-size:11px;line-height:1.5}
+.analysis-setup .field:disabled{opacity:.55}
+.model-strip{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:0 0 16px}
+.model-strip>div{display:grid;gap:4px}
+.model-strip span{font-size:12px;color:var(--muted)}
+.model-params{margin:10px 0}
+.model-params .list-row{gap:12px;font-size:12px;padding:8px 0}
+.model-params .list-row b{text-align:right;max-width:55%;overflow-wrap:anywhere;font-weight:600}
+.model-card .method-details{margin:12px 0}
+.config-warning{border-left:2px solid var(--yellow);padding-left:10px}
+.rule-weight,.ml-points{color:var(--accent);font-size:12px}
+.risk-components small{display:block;font-size:10px;line-height:1.5;color:var(--muted);margin-top:4px}
+
+.model-report-grid{align-items:start}

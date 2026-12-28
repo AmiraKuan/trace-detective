@@ -36,7 +36,26 @@
 <h2>Загрузить транзакции</h2>
 <p class="muted">Используйте только синтетические или разрешённые обезличенные данные. CSV до 10 000 операций / 6 МБ.</p>
 <label class="drop" id="drop"><span data-icon="file"></span><strong id="file-label">Выберите CSV или перетащите сюда</strong><small>CSV, разделитель запятая или точка с запятой</small><input type="file" id="file" accept=".csv,text/csv,text/plain"></label>
-<label class="switch-row"><input type="checkbox" id="ml" checked> Использовать Isolation Forest (ML)</label>
+<section class="analysis-setup">
+  <h3>Настройки анализа</h3>
+  <details class="method-details">
+    <summary>Как рассчитывается Risk Score?</summary>
+    <ol class="method-steps">
+      <li><b>Правила:</b> система проверяет доступные финансовые, временные, поведенческие и сетевые признаки. Сработавшие правила добавляют фиксированные баллы.</li>
+      <li><b>Isolation Forest:</b> модель без разметки выделяет статистически необычные сочетания 8 признаков текущего CSV. Дополнительный сигнал даёт до 10 баллов.</li>
+      <li><b>Итог:</b> применяются лимиты категорий и общий предел 100. В расследовании доступны точный расчёт, оценка без ML и проверка чувствительности признаков.</li>
+    </ol>
+    <p class="chart-note">Risk Score — приоритет ручной проверки, а не вероятность мошенничества.</p>
+  </details>
+  <label class="switch-row"><input type="checkbox" id="ml" checked> Использовать Isolation Forest (ML)</label>
+  <label class="sensitivity-label" for="ml-sensitivity">Чувствительность ML</label>
+  <select class="field" id="ml-sensitivity" aria-describedby="sensitivity-help">
+    <option value="low">Низкая · около 2% аномалий</option>
+    <option value="standard" selected>Стандартная · около 5% аномалий</option>
+    <option value="high">Высокая · около 10% аномалий</option>
+  </select>
+  <p class="chart-note" id="sensitivity-help" aria-live="polite">Стандартная настройка для воспроизводимого конкурсного анализа. При совпадении оценок фактическая доля может отличаться. Меняются только ML-сигналы, не веса правил.</p>
+</section>
 <div id="mapping"></div><p id="upload-error" class="error" role="alert"></p>
 <div class="dialog-actions"><button class="button secondary" id="demo-load">Открыть демо</button><button class="button primary" id="analyze" disabled>Начать анализ</button></div>
 </dialog>

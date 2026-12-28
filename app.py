@@ -10,9 +10,9 @@ ROOT=Path(__file__).resolve().parent
 STATIC=ROOT/'static'
 MAX_BYTES=6*1024*1024
 
-@lru_cache(maxsize=2)
-def demo(use_ml=True):
-    return analyze(demo_csv(),use_ml=use_ml)
+@lru_cache(maxsize=4)
+def demo(use_ml=True,ml_sensitivity='standard'):
+    return analyze(demo_csv(),use_ml=use_ml,ml_sensitivity=ml_sensitivity)
 
 def app(environ,start_response):
     method=environ.get('REQUEST_METHOD','GET')
@@ -32,8 +32,9 @@ def app(environ,start_response):
             return response((STATIC/f).read_bytes(),ct+'; charset=utf-8')
         if method=='GET' and path=='/health':return js({'ok':True})
         if method=='GET' and path=='/api/demo':
-            ml=parse_qs(environ.get('QUERY_STRING','')).get('ml',['1'])[0]!='0'
-            return js(demo(ml))
+            query=parse_qs(environ.get('QUERY_STRING',''),keep_blank_values=True)
+            ml=query.get('ml',['1'])[0]!='0'
+            return js(demo(ml,query.get('ml_sensitivity',['standard'])[0]))
         if method=='GET' and path=='/demo.csv':
             return response(demo_csv(),'text/csv; charset=utf-8',extra=[('Content-Disposition','attachment; filename="demo_transactions.csv"')])
         if method=='POST' and path=='/api/analyze':
@@ -44,7 +45,7 @@ def app(environ,start_response):
             data=json.loads(environ['wsgi.input'].read(length).decode('utf-8'))
             raw=data.get('csv')
             if not isinstance(raw,str):raise DataError('Ожидается CSV в текстовом виде.')
-            return js(analyze(raw,data.get('mapping') or {},use_ml=bool(data.get('ml',True))))
+            return js(analyze(raw,data.get('mapping') or {},use_ml=bool(data.get('ml',True)),ml_sensitivity=data.get('ml_sensitivity','standard')))
         return js({'error':'Страница не найдена.'},'404 Not Found')
     except DataError as e:return js({'error':str(e),'headers':e.headers},'400 Bad Request')
     except (ValueError,TypeError,AttributeError,json.JSONDecodeError):return js({'error':'Некорректный запрос или данные.'},'400 Bad Request')

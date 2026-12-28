@@ -14,6 +14,16 @@ vm.runInContext(source,context);
 const run=(code)=>vm.runInContext(code,context);
 for (let i=0;i<2;i++){
  run(`data=results[${i}]; rulesMap=new Map(data.rules.map(r=>[r.id,r])); txMap=new Map(data.transactions.map(t=>[t.id,t])); sorted=[...data.transactions].sort((a,b)=>b.score-a.score);`);
+ const modelHtml=run('modelPanel()');
+ assert(modelHtml.includes('Чувствительность'));
+ assert(modelHtml.includes('contamination'));
+ assert(modelHtml.includes('8 числовых признаков Isolation Forest'));
+ assert(modelHtml.includes('n_estimators'));
+ assert(run('overview()').includes('Как рассчитывается риск?'));
+ run('renderTransactions()');
+ assert(stub.innerHTML.includes('Правила + ML'));
+ assert(stub.innerHTML.includes('risk-components'));
+ assert(run('modelSettingsLines().join(" ")').includes('contamination: 0.05'));
  for(const status of ['flagged','not_flagged','unavailable']){
   const selected=run(`data.transactions.find(t=>t.ml_explanation.status==='${status}')`);
   if(!selected)continue;
@@ -33,4 +43,8 @@ for (let i=0;i<2;i++){
   assert(report.includes('фактический вклад ML: +'+selected.score_breakdown.ml_effect));
  }
 }
+const html=fs.readFileSync(path.join(root,'static','index.html'),'utf8');
+for(const mode of ['low','standard','high'])assert(html.includes('value="'+mode+'"'));
+assert(source.includes('ml_sensitivity:'));
+assert(source.includes('...currentSettings()'));
 console.log('Frontend render/export checks passed (mock DOM).');
