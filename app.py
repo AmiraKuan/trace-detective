@@ -3,8 +3,9 @@ from pathlib import Path
 from functools import lru_cache
 from wsgiref.simple_server import make_server
 from urllib.parse import parse_qs
-import json, os, csv, io, re, threading, zlib
+import json, os, csv, io, re, threading, zlib, hmac
 from engine import analyze, demo_csv, DataError, MAX_ROWS
+from live_stream import demo_snapshot, merge_batch, analyze_snapshot
 
 ROOT=Path(__file__).resolve().parent
 STATIC=ROOT/'static'
@@ -78,9 +79,9 @@ def app(environ,start_response):
         return [body]
     def js(obj,status='200 OK'):return response(json.dumps(obj,ensure_ascii=False,allow_nan=False),'application/json; charset=utf-8',status)
     try:
-        if method=='GET' and path in ('/','/static/app.js','/static/style.css','/static/privacy.js'):
-            f={'/':'index.html','/static/app.js':'app.js','/static/style.css':'style.css','/static/privacy.js':'privacy.js'}[path]
-            ct={'index.html':'text/html','app.js':'application/javascript','privacy.js':'application/javascript','style.css':'text/css'}[f]
+        if method=='GET' and path in ('/','/static/app.js','/static/style.css','/static/privacy.js','/static/live.js'):
+            f={'/':'index.html','/static/app.js':'app.js','/static/style.css':'style.css','/static/privacy.js':'privacy.js','/static/live.js':'live.js'}[path]
+            ct={'index.html':'text/html','app.js':'application/javascript','privacy.js':'application/javascript','live.js':'application/javascript','style.css':'text/css'}[f]
             return response((STATIC/f).read_bytes(),ct+'; charset=utf-8')
         if method=='GET' and path=='/health':return js({'ok':True})
         if method=='GET' and path=='/api/demo':
@@ -88,6 +89,42 @@ def app(environ,start_response):
             ml=query.get('ml',['1'])[0]!='0'
             if not ANALYSIS_SLOT.acquire(blocking=False):return js({'error':'Сервер занят анализом. Повторите позже.'},'503 Service Unavailable')
             try:return js(demo(ml,query.get('ml_sensitivity',['standard'])[0]))
+            finally:ANALYSIS_SLOT.release()
+        if method=='GET' and path=='/api/live/demo':
+            query=parse_qs(environ.get('QUERY_STRING',''),keep_blank_values=True)
+            after=int(query.get('after',['0'])[0]);limit=int(query.get('limit',['3'])[0])
+            ml_arg=query.get('ml',['1'])[0]
+            if ml_arg not in ('0','1'):raise DataError('Некорректные настройки ML.')
+            if not ANALYSIS_SLOT.acquire(blocking=False):return js({'error':'Сервер занят. Повторите через несколько секунд.'},'503 Service Unavailable')
+            try:return js(demo_snapshot(after,limit,validate_private,ml_arg=='1',query.get('ml_sensitivity',['standard'])[0]))
+            finally:ANALYSIS_SLOT.release()
+        if method=='POST' and path=='/api/integrations/analyze':
+            # Fail closed by default. Token belongs to an authorized server-side connector,
+            # never the web UI or public repository.
+            key=os.environ.get('TRACE_INTEGRATION_KEY','')
+            if len(key)<32:return js({'error':'Интеграционный API не настроен.'},'503 Service Unavailable')
+            auth=environ.get('HTTP_AUTHORIZATION','')
+            if not hmac.compare_digest(auth.encode('utf-8'),('Bearer '+key).encode('utf-8')):
+                return js({'error':'Требуется действительный токен.'},'401 Unauthorized')
+            if environ.get('CONTENT_TYPE','').split(';')[0]!='application/json':return js({'error':'Ожидается JSON.'},'415 Unsupported Media Type')
+            length=int(environ.get('CONTENT_LENGTH') or 0)
+            if length<=0:return js({'error':'Пустой запрос.'},'400 Bad Request')
+            if length>2*1024*1024:return js({'error':'Лимит интеграции: 2 МБ.'},'413 Payload Too Large')
+            if not ANALYSIS_SLOT.acquire(blocking=False):return js({'error':'Сервер занят. Повторите позже.'},'503 Service Unavailable')
+            try:
+                payload=json.loads(environ['wsgi.input'].read(length).decode('utf-8'))
+                if not isinstance(payload,dict) or not {'events'}<=payload.keys() or not payload.keys()<={'history','events','ml','ml_sensitivity'}:
+                    raise DataError('Ожидается JSON history/events.')
+                rows,new_ids,duplicates=merge_batch(payload.get('history',[]),payload['events'])
+                result=analyze_snapshot(rows,validate_private,payload.get('ml',True),payload.get('ml_sensitivity','standard'))
+                new=set(new_ids)
+                # Return actual new-operation explanations, plus revised scores for
+                # the whole supplied context. Caller retains history; TRACE does not.
+                return js({'processed':result['stats']['count'],'accepted_new':len(new_ids),'duplicates':duplicates,
+                           'transactions':[t for t in result['transactions'] if t['id'] in new],
+                           'scores':[{'id':t['id'],'score':t['score'],'level':t['level']} for t in result['transactions']],
+                           'ml_config':result['ml_config'],'ml_status':result['ml_status'],
+                           'note':'Risk Score — приоритет проверки, не вероятность мошенничества.'})
             finally:ANALYSIS_SLOT.release()
         if method=='GET' and path=='/demo.csv':
             return response(demo_csv(),'text/csv; charset=utf-8',extra=[('Content-Disposition','attachment; filename="demo_transactions.csv"')])
@@ -114,7 +151,7 @@ def app(environ,start_response):
                 ANALYSIS_SLOT.release()
                 raise
         return js({'error':'Страница не найдена.'},'404 Not Found')
-    except DataError as e:return js({'error':str(e) if path!='/api/analyze' else 'Проверьте формат и значения защищённого CSV.','headers':[]},'400 Bad Request')
+    except DataError as e:return js({'error':str(e) if path not in ('/api/analyze','/api/integrations/analyze') else 'Проверьте формат, лимиты и значения защищённых данных.','headers':[]},'400 Bad Request')
     except (ValueError,TypeError,AttributeError,json.JSONDecodeError,csv.Error):return js({'error':'Некорректный запрос или данные.'},'400 Bad Request')
     except Exception:
         # Do not log uploaded records or personally identifying data.

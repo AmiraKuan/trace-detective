@@ -24,7 +24,7 @@ const icons={
 const icon=k=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(icons[k]||icons.info)+'</svg>';
 const sym=k=>'<span class="navicon">'+icon(k)+'</span>';
 document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));
-const titles={overview:'Обзор',transactions:'Транзакции',accounts:'Счета',investigation:'Расследования',network:'Граф связей',reports:'Правила и экспорт'};
+const titles={overview:'Обзор',live:'Live Monitoring',transactions:'Транзакции',accounts:'Счета',investigation:'Расследования',network:'Граф связей',reports:'Правила и экспорт'};
 const labels={high:'Высокий',medium:'Средний',low:'Низкий'};
 const chainLabels={cycle:'Замкнутый цикл',chain:'Цепочка посредников',transit:'Транзитная связь',refund:'После возврата'};
 let data=null, txMap=new Map, accountMap=new Map, rulesMap=new Map, sorted=[], sourceName='Демо-данные', isDemo=true;
@@ -42,7 +42,7 @@ const header=(title,description,actions='')=>'<section class="page-head"><div><h
 const notice=(txt)=>'<div class="notice">'+sym('info')+'<span>'+txt+'</span></div>';
 const dlBtn=()=>btn(sym('download')+' results.csv','export','','primary');
 function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove('show'),3500)}
-function setData(result,name,demo){
+function setData(result,name,demo,targetPage='overview'){
  data=result;sourceName=name;isDemo=demo;if(demo)batchSummary=null;
  txMap=new Map(data.transactions.map(t=>[t.id,t]));accountMap=new Map(data.accounts.map(a=>[a.id,a]));
  rulesMap=new Map(data.rules.map(r=>[r.id,r]));sorted=[...data.transactions].sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id));
@@ -50,7 +50,7 @@ function setData(result,name,demo){
  filters={txSearch:'',risk:'all',rule:'all',sort:'score',txPage:1,accSearch:'',accRisk:'all',accPage:1,queueSearch:'',queuePage:1,review:'all',queueReview:'pending'};
  $('#source').innerHTML='<span class="status-dot"></span> '+esc(name);$('#source').classList.toggle('real',!demo);
  $('#source').title=name;$('#risk-count').textContent=data.stats.levels.high||0;
- navigate('overview');
+ navigate(targetPage);
 }
 async function api(url,options){
  const response=await fetch(url,options);const result=await response.json();
@@ -69,20 +69,21 @@ function updateSensitivity(){
 }
 function currentSettings(){return {ml:$('#ml').checked,ml_sensitivity:$('#ml-sensitivity').value}}
 async function loadDemo(){
- if(busy)return;busy=true;originalIds.clear();
+ if(busy)return;if(typeof liveStop==='function')liveStop(false);busy=true;originalIds.clear();
  $('#main').innerHTML='<div class="loading"><div class="spinner"></div>Анализируем демонстрационные данные…</div>';
- try{const settings=currentSettings();setData(await api('/api/demo?ml='+(settings.ml?'1':'0')+'&ml_sensitivity='+encodeURIComponent(settings.ml_sensitivity)),'Демо-данные',true)}
- catch(e){$('#main').innerHTML='<div class="card"><h2>Ошибка запуска</h2><p class="error">'+esc(e.message)+'</p>'+btn('Повторить','demo')+'</div>'}
+ try{const settings=currentSettings();const result=await api('/api/demo?ml='+(settings.ml?'1':'0')+'&ml_sensitivity='+encodeURIComponent(settings.ml_sensitivity));const wasLive=page==='live';setData(result,'Демо-данные',true,wasLive?'live':'overview')}
+ catch(e){if(page==='live'&&typeof renderLive==='function')renderLive();else $('#main').innerHTML='<div class="card"><h2>Ошибка запуска</h2><p class="error">'+esc(e.message)+'</p>'+btn('Повторить','demo')+'</div>'}
  finally{busy=false;}
 }
 function navigate(p){
- if(!titles[p])p='overview';page=p;
+ if(!titles[p])p='overview';if(page==='live'&&p!=='live'&&typeof liveStop==='function')liveStop(false);page=p;
  if(location.hash!=='#'+p)history.replaceState(null,'','#'+p);
  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===p));
  $('#breadcrumb').textContent=titles[p];$('#sidebar').classList.remove('open');
+ const displaySource=p==='live'?'Симуляция · не банк':sourceName;$('#source').innerHTML='<span class="status-dot"></span> '+esc(displaySource);$('#source').title=displaySource;$('#source').classList.toggle('real',p!=='live'&&!isDemo);
  render();window.scrollTo(0,0)
 }
-function render(){if(!data)return; const views={overview,transactions,accounts,investigation,network,reports};$('#main').innerHTML=views[page]();if(page==='transactions')renderTransactions();if(page==='accounts')renderAccounts();if(page==='network')renderGraph();if(page==='investigation')renderQueue()}
+function render(){if(page==='live'&&typeof renderLive==='function'){renderLive();return}if(!data)return; const views={overview,transactions,accounts,investigation,network,reports};$('#main').innerHTML=views[page]();if(page==='transactions')renderTransactions();if(page==='accounts')renderAccounts();if(page==='network')renderGraph();if(page==='investigation')renderQueue()}
 function metric(title,value,ico,cls='',sub=''){return '<div class="card metric '+cls+'"><div class="metric-icon">'+sym(ico)+'</div><strong>'+value+'</strong><small>'+title+'</small>'+(sub?'<span class="corner">'+sub+'</span>':'')+'</div>'}
 function donut(){
  const total=data.stats.count, levels=data.stats.levels;let offset=0;
@@ -102,7 +103,7 @@ function topRules(){let rs=[...data.rules].filter(r=>r.hits>0).sort((a,b)=>b.hit
 function overview(){
  const st=data.stats,total=Object.entries(st.totals).map(([c,v])=>cash(v,c)).join(' · ');
  return header('Обзор операций','Период наблюдения: '+esc(st.from)+' — '+esc(st.to),dlBtn())+
- (isDemo?notice('Демонстрационный набор: 1000 искусственных транзакций. Для конкурса загрузите файл организаторов.'):notice('Анализ завершён: <b>'+esc(sourceName)+'</b>.'+(batchSummary?' Файлов: '+batchSummary.files+' · исходных строк: '+nfmt(batchSummary.total)+' · удалено совпадающих дублей: '+nfmt(batchSummary.duplicates)+'.':'')+' Риск — приоритет ручной проверки, а не вердикт о мошенничестве.'))+
+ (isDemo?notice(sourceName.startsWith('Live Monitoring')?'Синтетический снимок Live Monitoring: история и полученные события. Не для сдачи на конкурс.':'Демонстрационный набор: 1000 искусственных транзакций. Для конкурса загрузите файл организаторов.'):notice('Анализ завершён: <b>'+esc(sourceName)+'</b>.'+(batchSummary?' Файлов: '+batchSummary.files+' · исходных строк: '+nfmt(batchSummary.total)+' · удалено совпадающих дублей: '+nfmt(batchSummary.duplicates)+'.':'')+' Риск — приоритет ручной проверки, а не вердикт о мошенничестве.'))+
  '<div class="model-strip"><div><b>Модель риска</b><span>'+esc(data.ml_status)+(data.ml_config.active?' · '+esc(data.ml_config.mode_name)+' чувствительность · '+data.ml_config.flagged_count+' ML-сигналов':'')+'</span></div>'+btn('Как рассчитывается риск?','page','reports','ghost')+'</div>'+
  '<div class="grid4">'+metric('Всего транзакций',nfmt(st.count),'transactions')+metric('Счетов',nfmt(st.accounts),'accounts')+metric('Общая сумма',total,'money')+metric('Высокий риск',nfmt(st.levels.high||0),'warning','red',nfmt((st.levels.high||0)/st.count*100)+'%')+'</div>'+
  '<div class="grid-main"><section class="card"><div class="card-head"><div><h2>Активность операций</h2><p class="muted">Количество переводов за период</p></div>'+sym('clock')+'</div>'+activityChart()+'</section><section class="card"><div class="card-head"><div><h2>Уровни риска</h2><p class="muted">Распределение всех операций</p></div></div>'+donut()+'</section></div>'+
@@ -421,6 +422,7 @@ function investigate(id){if(!txMap.has(id))return;selected=id;navigate('investig
 document.addEventListener('click',e=>{
  const nav=e.target.closest('#nav button');if(nav){navigate(nav.dataset.page);return}
  const b=e.target.closest('[data-action]');if(!b||b.disabled)return;const act=b.dataset.action,id=b.dataset.id;
+ if(act.startsWith('live-')&&typeof handleLiveAction==='function'){handleLiveAction(act,id);return}
  switch(act){
  case 'page':navigate(id);break;case 'export':exportCsv();break;case 'case-export':exportCase(id);break;case 'summary':summary();break;
  case 'review-fraud':case 'review-clear':case 'review-review':case 'review-reset':
@@ -440,7 +442,7 @@ document.addEventListener('click',e=>{
  case 'reset-view':zoom=1;graphOffset=[0,0];updateGraphTransform();break;
  case 'clear-chain':chainIndex=-1;render();break;
  case 'chain':chainIndex=Number(id);graphCenter=data.chains[chainIndex].accounts[0];zoom=1;graphOffset=[0,0];render();break;
- case 'demo':loadDemo();break;case 'configure':$('#upload-dialog').showModal();break;
+ case 'demo':loadDemo();break;case 'configure':if(typeof liveStop==='function')liveStop();$('#upload-dialog').showModal();break;
  }
 });
 document.addEventListener('input',e=>{
@@ -452,6 +454,7 @@ document.addEventListener('input',e=>{
  if(id==='minutes')$('#saving-output').innerHTML=savingAnswer(v);
 });
 document.addEventListener('change',e=>{let id=e.target.id,v=e.target.value;
+ if(id.startsWith('live-')&&typeof handleLiveSetting==='function'){handleLiveSetting(id,v,e.target.checked);return}
  if(id==='tx-risk'){filters.risk=v;filters.txPage=1;renderTransactions()}
  if(id==='tx-rule'){filters.rule=v;filters.txPage=1;renderTransactions()}
  if(id==='tx-sort'){filters.sort=v;filters.txPage=1;renderTransactions()}
@@ -467,7 +470,7 @@ document.addEventListener('pointerdown',e=>{if(e.target.closest('#graph-canvas')
 document.addEventListener('pointermove',e=>{if(!dragging)return;const svg=$('#graph-canvas svg');if(!svg){dragging=null;return}const scale=760/svg.getBoundingClientRect().width;graphOffset=[dragging.offset[0]+(e.clientX-dragging.x)*scale,dragging.offset[1]+(e.clientY-dragging.y)*scale];updateGraphTransform()});
 document.addEventListener('pointerup',()=>dragging=null);document.addEventListener('pointercancel',()=>dragging=null);
 $('#menu').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
-$('#upload').addEventListener('click',()=>$('#upload-dialog').showModal());
+$('#upload').addEventListener('click',()=>{if(typeof liveStop==='function')liveStop();$('#upload-dialog').showModal()});
 $('#ml').addEventListener('change',updateSensitivity);
 $('#ml-sensitivity').addEventListener('change',updateSensitivity);
 $('#file').addEventListener('change',e=>readFiles(e.target.files));
