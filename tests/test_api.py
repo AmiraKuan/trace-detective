@@ -1,4 +1,5 @@
-import io,json,unittest
+import io,json,unittest,subprocess
+from pathlib import Path
 from wsgiref.util import setup_testing_defaults
 from app import app
 from engine import demo_csv
@@ -7,17 +8,20 @@ def call(path,method='GET',payload=None,query=''):
     env={};setup_testing_defaults(env)
     env['PATH_INFO']=path;env['REQUEST_METHOD']=method;env['QUERY_STRING']=query
     raw=json.dumps(payload).encode('utf-8') if payload is not None else b''
-    env['CONTENT_LENGTH']=str(len(raw));env['wsgi.input']=io.BytesIO(raw)
+    env['CONTENT_TYPE']='application/json';env['CONTENT_LENGTH']=str(len(raw));env['wsgi.input']=io.BytesIO(raw)
     seen={}
     def start(status,headers):seen.update(status=status,headers=dict(headers))
     seen['body']=b''.join(app(env,start))
     return seen
+def protected(raw,mapping=None):
+    script="const fs=require('fs'),vm=require('vm');const c=vm.createContext({crypto:require('node:crypto').webcrypto,input:JSON.parse(fs.readFileSync(0,'utf8'))});vm.runInContext(fs.readFileSync('static/privacy.js','utf8'),c);console.log(vm.runInContext('privacyPrepare(input.raw,input.mapping).csv',c));"
+    return subprocess.check_output(['node','-e',script],input=json.dumps({'raw':raw,'mapping':mapping or {}}),text=True,cwd=Path(__file__).resolve().parents[1])
 class ApiTest(unittest.TestCase):
     def test_static(self):
         for path in ['/', '/static/app.js','/static/style.css','/health','/demo.csv']:
             self.assertEqual(call(path)['status'],'200 OK')
     def test_upload(self):
-        r=call('/api/analyze','POST',{'csv':demo_csv(),'ml':False})
+        r=call('/api/analyze','POST',{'csv':protected(demo_csv()),'ml':False})
         self.assertEqual(r['status'],'200 OK')
         self.assertEqual(json.loads(r['body'])['stats']['count'],1000)
     def test_explanation_payload(self):
@@ -29,15 +33,17 @@ class ApiTest(unittest.TestCase):
         if data['ml_status'].startswith('Активен'):
             t=next(t for t in data['transactions'] if 'ml' in t['signals'])
             self.assertEqual(len(t['ml_explanation']['features']),8)
+    def test_raw_rejected(self):
+        self.assertEqual(call('/api/analyze','POST',{'csv':demo_csv()})['status'],'400 Bad Request')
     def test_bad_headers(self):
         r=call('/api/analyze','POST',{'csv':'a,b\n1,2'})
         self.assertEqual(r['status'],'400 Bad Request')
-        self.assertEqual(json.loads(r['body'])['headers'],['a','b'])
+        self.assertEqual(json.loads(r['body'])['headers'],[])
     def test_mapping(self):
-        r=call('/api/analyze','POST',{'csv':'x;y;z;a;b\n1;A;B;100;2026-11-01 10:00\n','mapping':{'id':'x','sender':'y','recipient':'z','amount':'a','time':'b'}})
+        r=call('/api/analyze','POST',{'csv':protected('x;y;z;a;b\n1;A;B;100;2026-11-01 10:00\n',{'id':'x','sender':'y','recipient':'z','amount':'a','time':'b'})})
         self.assertEqual(r['status'],'200 OK')
     def test_sensitivity_api(self):
-        raw=demo_csv()
+        raw=protected(demo_csv())
         for mode in ('low','high'):
             demo=call('/api/demo',query='ml_sensitivity='+mode)
             upload=call('/api/analyze','POST',{'csv':raw,'ml_sensitivity':mode})

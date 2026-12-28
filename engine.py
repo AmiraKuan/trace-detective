@@ -277,7 +277,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
     identity_fields=('id','sender','recipient','decimal','dt','has_clock','type','status','geo','currency','created')
     dataset_id=hashlib.sha256(json.dumps([[str(t[k]) for k in identity_fields] for t in rows],
                                         ensure_ascii=False,separators=(',',':')).encode('utf-8')).hexdigest()
-    ordered=sorted(rows,key=lambda t:(t['dt'],t['id']))
+    ordered=sorted(rows,key=lambda t:t['dt'])  # stable input order for equal timestamps, independent of pseudonyms
     outgoing=defaultdict(list); incoming=defaultdict(list); activity=defaultdict(list)
     edges=defaultdict(list); amounts=defaultdict(list); geo_history=defaultdict(list)
     for t in ordered:

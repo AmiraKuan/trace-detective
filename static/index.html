@@ -4,6 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TRACE Detective — анализ финансовых операций</title>
 <link rel="stylesheet" href="/static/style.css">
+<script defer src="/static/privacy.js"></script>
 <script defer src="/static/app.js"></script>
 </head>
 <body>
@@ -19,12 +20,12 @@
     <button data-page="network"><span class="navicon" data-icon="network"></span>Граф связей</button>
     <button data-page="reports"><span class="navicon" data-icon="reports"></span>Правила и экспорт</button>
   </nav>
-  <div class="sidebar-bottom"><div class="privacy"><span class="status-dot"></span><div><strong>Локальная сессия</strong><small>Файлы не сохраняются<br>на сервере</small></div></div><div class="version">TRACE Lite · QUATATHON</div></div>
+  <div class="sidebar-bottom"><div class="privacy"><span class="status-dot"></span><div><strong>Защищённая сессия</strong><small>Псевдонимизация<br>до отправки</small></div></div><div class="version">TRACE Lite · QUATATHON</div></div>
 </aside>
 <div class="workspace">
 <header class="topbar">
   <div class="top-left"><button id="menu" class="icon-btn mobile" aria-label="Меню">☰</button><span class="muted">Рабочая область</span><span class="slash">/</span><strong id="breadcrumb">Обзор</strong></div>
-  <div class="top-actions"><span class="source" id="source"><span class="status-dot"></span> Демо-данные</span><button class="button primary compact" id="upload"><span data-icon="upload"></span> Загрузить CSV</button></div>
+  <div class="top-actions"><span class="source" id="source"><span class="status-dot"></span> Демо-данные</span><button class="button secondary compact" id="clear-session">Очистить сессию</button><button class="button primary compact" id="upload"><span data-icon="upload"></span> Загрузить CSV</button></div>
 </header>
 <main id="main" tabindex="-1"><div class="loading"><div class="spinner"></div>Анализируем демонстрационные данные…</div></main>
 <footer>TRACE Detective · инструмент приоритизации ручной проверки. Решение всегда принимает аналитик.</footer>
@@ -34,8 +35,9 @@
 <form method="dialog" id="close-form"><button class="close" aria-label="Закрыть">×</button></form>
 <div class="eyebrow">ИМПОРТ ДАННЫХ</div>
 <h2>Загрузить транзакции</h2>
-<p class="muted">Используйте только синтетические или разрешённые обезличенные данные. CSV до 10 000 операций / 6 МБ.</p>
+<p class="muted">Используйте только синтетические или разрешённые обезличенные данные. CSV до 10 000 операций / 5 МБ.</p>
 <label class="drop" id="drop"><span data-icon="file"></span><strong id="file-label">Выберите CSV или перетащите сюда</strong><small>CSV, разделитель запятая или точка с запятой</small><input type="file" id="file" accept=".csv,text/csv,text/plain"></label>
+<p class="notice">Защита включена всегда: идентификаторы и география заменяются случайными кодами, лишние колонки удаляются. Суммы, даты и коды валют передаются серверу. Это не полная анонимизация.</p>
 <section class="analysis-setup">
   <h3>Настройки анализа</h3>
   <details class="method-details">

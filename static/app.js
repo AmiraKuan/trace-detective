@@ -31,6 +31,7 @@ let data=null, txMap=new Map, accountMap=new Map, rulesMap=new Map, sorted=[], s
 let page='overview', selected='', graphCenter='', depth=2, chainIndex=-1, zoom=1, graphOffset=[0,0], reviewRecords=new Map(), reviewStorageOK=true, feedbackModel=null;
 let filters={txSearch:'',risk:'all',rule:'all',sort:'score',txPage:1,accSearch:'',accRisk:'all',accPage:1,queueSearch:'',review:'all',queueReview:'pending'};
 const pageSize=20;
+let originalIds=new Map();
 let pendingCsv='',pendingName='',pendingHeaders=[],busy=false;
 const risk=(score,lv)=>'<span class="risknum '+lv+'">'+score+'</span><span class="muted">/100</span>';
 const tag=(lv)=>'<span class="tag '+lv+'"><span class="color-dot '+lv+'"></span>'+labels[lv]+'</span>';
@@ -68,9 +69,11 @@ function updateSensitivity(){
 }
 function currentSettings(){return {ml:$('#ml').checked,ml_sensitivity:$('#ml-sensitivity').value}}
 async function loadDemo(){
+ if(busy)return;busy=true;originalIds.clear();
  $('#main').innerHTML='<div class="loading"><div class="spinner"></div>Анализируем демонстрационные данные…</div>';
  try{const settings=currentSettings();setData(await api('/api/demo?ml='+(settings.ml?'1':'0')+'&ml_sensitivity='+encodeURIComponent(settings.ml_sensitivity)),'Демо-данные',true)}
  catch(e){$('#main').innerHTML='<div class="card"><h2>Ошибка запуска</h2><p class="error">'+esc(e.message)+'</p>'+btn('Повторить','demo')+'</div>'}
+ finally{busy=false;}
 }
 function navigate(p){
  if(!titles[p])p='overview';page=p;
@@ -220,6 +223,7 @@ const reviewNames={fraud:'Подтверждённый фрод',clear:'Ложн
 const reviewKey=()=> 'trace-feedback-v1:'+data.dataset_id;
 function loadReviews(){
  reviewRecords=new Map();reviewStorageOK=true;
+ if(!isDemo)return;
  try{
   const raw=JSON.parse(localStorage.getItem(reviewKey())||'[]');
   if(Array.isArray(raw)) for(const r of raw){
@@ -229,6 +233,7 @@ function loadReviews(){
  }catch(e){reviewStorageOK=false}
 }
 function persistReviews(){
+ if(!isDemo)return;
  try{if(reviewRecords.size)localStorage.setItem(reviewKey(),JSON.stringify([...reviewRecords.values()]));else localStorage.removeItem(reviewKey());reviewStorageOK=true}
  catch(e){reviewStorageOK=false}
 }
@@ -283,7 +288,7 @@ function reviewPanel(t){
  '<div class="review-actions">'+btn('Подтвердить фрод','review-fraud',t.id,'review-danger')+btn('Ложная тревога','review-clear',t.id,'review-good')+btn('На рассмотрении','review-review',t.id,'secondary')+btn('Следующая непроверенная','review-next',t.id,'ghost')+(r?btn('Сбросить решение','review-reset',t.id,'ghost'):'')+'</div>'+
  (r?'<p class="chart-note">Обновлено: '+esc(new Date(r.at).toLocaleString('ru-RU'))+' · Risk Score на момент решения: '+esc(r.score)+'</p>':'')+
  (score!==undefined?'<p class="inline-notice">Экспериментальный индекс по обратной связи: <b>'+score+'/100</b>. Не является вероятностью мошенничества и не меняет Risk Score.</p>':'')+
- '<p class="chart-note">'+(reviewStorageOK?'Решения локально сохраняются в браузере для этого набора.':'Локальное хранилище недоступно: решения только в текущей сессии, выгрузите разметку.')+' Только подтверждённый фрод и ложная тревога становятся метками обучения.</p></section>';
+ '<p class="chart-note">'+(!isDemo?'Решения только в памяти текущей сессии.':reviewStorageOK?'Решения локально сохраняются в браузере для этого набора.':'Локальное хранилище недоступно: решения только в текущей сессии, выгрузите разметку.')+' Только подтверждённый фрод и ложная тревога становятся метками обучения.</p></section>';
 }
 function feedbackPanel(){
  const c=reviewCounts(),ready=c.fraud>=5&&c.clear>=5;
@@ -293,7 +298,7 @@ function feedbackPanel(){
  '<p class="chart-note">На рассмотрении: '+c.review+'. Для эксперимента требуется минимум 5 подтверждений и 5 ложных тревог. Используются 8 числовых признаков, логистическая регрессия с L2-регуляризацией. Метки не меняют исходный Isolation Forest, Risk Score или results.csv.</p>'+
  '<div class="review-actions">'+(ready?btn('Обучить модель по обратной связи','feedback-train','','primary'):'<button class="button secondary" disabled>Обучить модель по обратной связи</button>')+(c.done?btn('Скачать разметку CSV','feedback-export','','secondary'):'<button class="button secondary" disabled>Скачать разметку CSV</button>')+(reviewRecords.size?btn('Очистить разметку набора','feedback-clear','','ghost'):'')+'</div>'+
  (feedbackModel?'<p class="inline-notice">Обучено на '+feedbackModel.n+' метках ('+feedbackModel.pos+' / '+feedbackModel.neg+'). Экспериментальные индексы непроверенных операций:</p>'+top.map(([id,v])=>'<div class="list-row"><div class="grow"><b>'+esc(id)+'</b><small>Исходный Risk Score: '+txMap.get(id).score+'</small></div><b>'+v+'/100</b>'+btn('Открыть','investigate',id,'ghost')+'</div>').join('')+'<p class="chart-note">Выборка мала и зависит от решений аналитика. Качество не проверено на независимых данных; индекс используется только как демонстрация обучения.</p>':'<p class="chart-note">Модель не обучается автоматически. При изменении разметки предыдущий эксперимент сбрасывается.</p>')+
- '<p class="chart-note">Разметка хранится только в этом браузере; экспорт содержит идентификатор операции, решение, текущие числовые признаки и версию признаков. Сохранённые решения остаются при обновлении расчёта. Используйте только обезличенные данные.</p></section>';
+ '<p class="chart-note">Разметка пользовательских данных хранится только в памяти вкладки; экспорт содержит идентификатор операции, решение, текущие числовые признаки и версию признаков. Для демо решения могут сохраняться в браузере. Используйте только обезличенные данные.</p></section>';
 }
 function feedbackCsv(){
  const safe=s=>csvField(/^(?:\s*[=+@\-]|[\t\r\n])/.test(String(s))?"'"+s:s);
@@ -404,7 +409,7 @@ function reports(){
 }
 function csvField(s){s=String(s);return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s}
 function download(name,text,kind='text/plain;charset=utf-8'){const url=URL.createObjectURL(new Blob([text],{type:kind}));const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000)}
-function exportCsv(){download('results.csv','TRANSACTION_ID,RISK_SCORE\n'+data.transactions.map(t=>csvField(t.id)+','+t.score).join('\n')+'\n','text/csv;charset=utf-8');toast(isDemo?'Скачан демонстрационный results.csv — не для сдачи.':nonstandardWarning()?'results.csv скачан. Запишите нестандартную конфигурацию ML в отчёте.':'results.csv скачан. Добавьте файл в корень репозитория.')}
+function exportCsv(){const restore=!isDemo&&originalIds.size&&confirm('Восстановить исходные ID в results.csv локально? Файл будет содержать исходные идентификаторы. Отмена — экспорт псевдонимов.');download('results.csv','TRANSACTION_ID,RISK_SCORE\n'+data.transactions.map(t=>csvField(restore?(/^(?:\s*[=+@\-]|[\t\r\n])/.test(originalIds.get(t.id)||'')?"'"+originalIds.get(t.id):originalIds.get(t.id)||t.id):t.id)+','+t.score).join('\n')+'\n','text/csv;charset=utf-8');toast(isDemo?'Скачан демонстрационный results.csv — не для сдачи.':nonstandardWarning()?'results.csv скачан. Запишите нестандартную конфигурацию ML в отчёте.':'results.csv скачан. Добавьте файл в корень репозитория.')}
 function exportCase(id){let t=txMap.get(id);if(!t)return;download('case_'+id.replace(/[^a-zA-Z0-9_-]/g,'_')+'.txt',[
  'TRACE Detective — расследование',isDemo?'Демонстрационные данные':sourceName,'Операция: '+t.id,'Отправитель: '+t.sender,'Получатель: '+t.recipient,'Сумма: '+t.amount+' '+t.currency,'Risk Score: '+t.score+'/100',...modelSettingsLines(),'Решение аналитика: '+reviewLabel(id),'Комментарий: '+(reviewRecords.get(id)?.note||'') , 'Дата решения: '+(reviewRecords.get(id)?.at||'—'),'Причины: '+t.reasons.join('; '),'Все сигналы: '+t.signals.map(k=>rulesMap.get(k).name+' (+'+rulesMap.get(k).weight+' до лимита): '+t.details[k]).join('; '),...explanationLines(t),'Хронология:',...relevant(t).map(q=>q.time+' | '+q.id+' | '+q.sender+' → '+q.recipient+' | '+q.amount+' '+q.currency),conclusion(t),'Риск — не доказательство мошенничества.'].join('\n'));toast('Отчёт скачан.')
 }
@@ -473,9 +478,13 @@ const mappingFields={id:'ID транзакции *',sender:'Отправител
 function showMapping(headers){pendingHeaders=headers;$('#mapping').innerHTML='<div class="eyebrow" style="margin-top:16px">СОПОСТАВЛЕНИЕ КОЛОНОК</div><div class="mapping-grid">'+Object.entries(mappingFields).map(([k,name])=>'<label>'+name+'<select class="field" data-mapping="'+k+'"><option value="">Авто / отсутствует</option>'+headers.map(h=>'<option value="'+esc(h)+'">'+esc(h)+'</option>').join('')+'</select></label>').join('')+'</div>'}
 $('#analyze').addEventListener('click',async()=>{if(!pendingCsv||busy)return;busy=true;$('#analyze').disabled=true;$('#analyze').textContent='Анализируем…';$('#upload-error').textContent='';
  const mapping={};document.querySelectorAll('[data-mapping]').forEach(s=>{if(s.value)mapping[s.dataset.mapping]=s.value});
- try{const r=await api('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csv:pendingCsv,mapping,...currentSettings()})});setData(r,pendingName,false);$('#upload-dialog').close();toast('Анализ завершён: '+r.stats.count+' операций.')}
+ try{const prepared=privacyPrepare(pendingCsv,mapping);const r=await api('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csv:prepared.csv,mapping:prepared.mapping,...currentSettings()})});originalIds=prepared.original;setData(r,'Защищённый CSV',false);resetPending();$('#upload-dialog').close();toast('Анализ завершён: '+r.stats.count+' операций.')}
  catch(e){$('#upload-error').textContent=e.message;if(e.headers?.length&&!pendingHeaders.length)showMapping(e.headers)}
- finally{busy=false;$('#analyze').disabled=false;$('#analyze').textContent='Начать анализ'}
+ finally{busy=false;$('#analyze').disabled=!pendingCsv;$('#analyze').textContent='Начать анализ'}
 });
+function resetPending(){pendingCsv='';pendingName='';pendingHeaders=[];$('#file').value='';$('#file-label').textContent='Выберите CSV или перетащите сюда';$('#mapping').innerHTML='';$('#analyze').disabled=true;}
+$('#upload-dialog').addEventListener('close',()=>{if(!busy)resetPending()});
+$('#clear-session').addEventListener('click',()=>{if(busy)return;if(!confirm('Очистить данные, решения и исходные идентификаторы текущей сессии?'))return;try{for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(k?.startsWith('trace-feedback-v1:'))localStorage.removeItem(k)}}catch{} location.reload()});
 $('#demo-load').addEventListener('click',()=>{if(busy)return;$('#upload-dialog').close();loadDemo()});
+try{if(!localStorage.getItem('trace-privacy-v2')){for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(k?.startsWith('trace-feedback-v1:'))localStorage.removeItem(k)}localStorage.setItem('trace-privacy-v2','1')}}catch{}
 loadDemo();
