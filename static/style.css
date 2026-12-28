@@ -52,3 +52,20 @@
 .risk-components small{display:block;font-size:10px;line-height:1.5;color:var(--muted);margin-top:4px}
 
 .model-report-grid{align-items:start}
+
+/* Human-in-the-loop: review decisions are distinct from automatic risk. */
+.review-card .card-head,.feedback-panel .card-head{align-items:flex-start;flex-wrap:wrap}
+.review-card .card-head .tag{white-space:normal}
+.review-note{width:100%;display:block;resize:vertical;margin:6px 0 12px;line-height:1.5;font:inherit}
+.review-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.review-actions .button{white-space:normal;text-align:center}
+.review-danger{color:#ff9eb1;background:#ff779216;border-color:#ff779255}
+.review-danger:hover{background:#ff77922c}
+.review-good{color:#68dfbe;background:#58d4b215;border-color:#58d4b255}
+.review-good:hover{background:#58d4b22b}
+.review-stat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;margin:14px 0}
+.review-stat-grid>div{padding:12px;border-radius:9px;border:1px solid var(--line);background:#101725;min-width:0}
+.review-stat-grid small{display:block;overflow-wrap:anywhere}
+.review-stat-grid b{display:block;font-size:24px;font-variant-numeric:tabular-nums;margin-top:4px}
+.queue-item .tag{margin-top:4px;white-space:normal;text-align:left}
+@media(max-width:800px){.review-stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

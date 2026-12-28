@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from statistics import median
 from bisect import bisect_left, bisect_right
 from io import StringIO
-import csv, re, math, random, json
+import csv, re, math, random, json, hashlib
 
 MAX_ROWS = 10000
 GROUPS = {
@@ -224,6 +224,10 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
         raise DataError('Неизвестный режим чувствительности ML. Выберите low, standard или high.')
     contamination=ML_SENSITIVITY[ml_sensitivity]
     rows,actual=read_csv(raw,mapping)
+    # Identity is based on parsed data, not ML settings or file name.
+    identity_fields=('id','sender','recipient','decimal','dt','has_clock','type','status','geo','currency','created')
+    dataset_id=hashlib.sha256(json.dumps([[str(t[k]) for k in identity_fields] for t in rows],
+                                        ensure_ascii=False,separators=(',',':')).encode('utf-8')).hexdigest()
     ordered=sorted(rows,key=lambda t:(t['dt'],t['id']))
     outgoing=defaultdict(list); incoming=defaultdict(list); activity=defaultdict(list)
     edges=defaultdict(list); amounts=defaultdict(list); geo_history=defaultdict(list)
@@ -365,13 +369,15 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
         if len(common)>=2 and a!=b:
             for t in edges[a,b]: add(t,'cluster',f'У отправителя и получателя {len(common)} общих соседей в графе переводов.')
     # Optional statistical signal, including rule count, trained without fraud labels.
+    # Same eight pre-ML inputs for every transaction; the optional feedback
+    # layer can learn from them even if Isolation Forest is disabled.
+    features=[[math.log1p(t['amount']/max(1,med_currency[t['currency']])),t['dt'].hour,
+               t['dt'].weekday(),math.log1p(len(outgoing[t['sender']])),math.log1p(len(incoming[t['recipient']])),
+               len(neighbors[t['sender']]),len(neighbors[t['recipient']]),len(t['signals'])] for t in rows]
     ml_status='Отключён'
     if use_ml and len(rows)>=ML_MIN_ROWS:
         try:
             from sklearn.ensemble import IsolationForest
-            features=[[math.log1p(t['amount']/max(1,med_currency[t['currency']])),t['dt'].hour,
-                       t['dt'].weekday(),math.log1p(len(outgoing[t['sender']])),math.log1p(len(incoming[t['recipient']])),
-                       len(neighbors[t['sender']]),len(neighbors[t['recipient']]),len(t['signals'])] for t in rows]
             model=IsolationForest(n_estimators=ML_ESTIMATORS,contamination=contamination,random_state=ML_SEED,n_jobs=1)
             labels=model.fit_predict(features)
             explanations=explain_ml(model,features,labels)
@@ -386,7 +392,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
         except ImportError: ml_status='Недоступен: установите scikit-learn'
     elif use_ml: ml_status=f'Недостаточно строк для ML (нужно {ML_MIN_ROWS})'
     out=[]; by_id={}; hits=Counter()
-    for t in rows:
+    for t,feature_vector in zip(rows,features):
         groups=Counter()
         ordered_codes=sorted(t['signals'],key=lambda k:(-RULES[k][1],k))
         for code in ordered_codes:
@@ -396,7 +402,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
         score=breakdown['score']
         # All active rules retained; concise explanations limited to three.
         public={k:t[k] for k in ('id','sender','recipient','amount','currency','geo','status','type')}
-        public.update(time=t['dt'].isoformat(sep=' '),score=score,level=level(score),
+        public.update(learning_features=feature_vector,time=t['dt'].isoformat(sep=' '),score=score,level=level(score),
                       reasons=[t['signals'][k] for k in ordered_codes[:3]] or ['Выраженных аномалий по доступным данным не обнаружено.'],
                       signals=ordered_codes,details={k:t['signals'][k] for k in ordered_codes},categories=capped,
                       related=sorted(t['links']),score_breakdown=breakdown,
@@ -429,7 +435,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
                           'available':available,'note':note,'custom':code in {'weekend','same_amount','refund','digits','geo','cycle','mirror','cluster','dormant','new_recipient'}})
     totals=defaultdict(float); days=Counter();weekdays=Counter()
     for t in rows: totals[t['currency']]+=t['amount'];days[t['dt'].date().isoformat()]+=1;weekdays[t['dt'].weekday()]+=1
-    return {'transactions':out,'accounts':accounts,'chains':chains,'rules':rule_list,'groups':GROUPS,'caps':CAPS,
+    return {'dataset_id':dataset_id,'transactions':out,'accounts':accounts,'chains':chains,'rules':rule_list,'groups':GROUPS,'caps':CAPS,
             'mapping':actual,'ml_status':ml_status,
             'ml_config':{'requested':use_ml,'active':ml_status.startswith('Активен'),
                          'mode':ml_sensitivity,'mode_name':ML_MODE_NAMES[ml_sensitivity],
