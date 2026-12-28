@@ -29,10 +29,10 @@ const labels={high:'Высокий',medium:'Средний',low:'Низкий'};
 const chainLabels={cycle:'Замкнутый цикл',chain:'Цепочка посредников',transit:'Транзитная связь',refund:'После возврата'};
 let data=null, txMap=new Map, accountMap=new Map, rulesMap=new Map, sorted=[], sourceName='Демо-данные', isDemo=true;
 let page='overview', selected='', graphCenter='', depth=2, chainIndex=-1, zoom=1, graphOffset=[0,0], reviewRecords=new Map(), reviewStorageOK=true, feedbackModel=null;
-let filters={txSearch:'',risk:'all',rule:'all',sort:'score',txPage:1,accSearch:'',accRisk:'all',accPage:1,queueSearch:'',review:'all',queueReview:'pending'};
+let filters={txSearch:'',risk:'all',rule:'all',sort:'score',txPage:1,accSearch:'',accRisk:'all',accPage:1,queueSearch:'',queuePage:1,review:'all',queueReview:'pending'};
 const pageSize=20;
 let originalIds=new Map();
-let pendingCsv='',pendingName='',pendingHeaders=[],busy=false;
+let pendingFiles=[],batchSummary=null,busy=false,readVersion=0;
 const risk=(score,lv)=>'<span class="risknum '+lv+'">'+score+'</span><span class="muted">/100</span>';
 const tag=(lv)=>'<span class="tag '+lv+'"><span class="color-dot '+lv+'"></span>'+labels[lv]+'</span>';
 const bar=(score,lv)=>'<div class="riskbar"><span class="'+lv+'" style="width:'+score+'%"></span></div>';
@@ -43,11 +43,11 @@ const notice=(txt)=>'<div class="notice">'+sym('info')+'<span>'+txt+'</span></di
 const dlBtn=()=>btn(sym('download')+' results.csv','export','','primary');
 function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.remove('show'),3500)}
 function setData(result,name,demo){
- data=result;sourceName=name;isDemo=demo;
+ data=result;sourceName=name;isDemo=demo;if(demo)batchSummary=null;
  txMap=new Map(data.transactions.map(t=>[t.id,t]));accountMap=new Map(data.accounts.map(a=>[a.id,a]));
  rulesMap=new Map(data.rules.map(r=>[r.id,r]));sorted=[...data.transactions].sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id));
  selected=sorted[0]?.id||'';graphCenter=data.accounts[0]?.id||'';chainIndex=-1;loadReviews();feedbackModel=null;zoom=1;graphOffset=[0,0];
- filters={txSearch:'',risk:'all',rule:'all',sort:'score',txPage:1,accSearch:'',accRisk:'all',accPage:1,queueSearch:'',review:'all',queueReview:'pending'};
+ filters={txSearch:'',risk:'all',rule:'all',sort:'score',txPage:1,accSearch:'',accRisk:'all',accPage:1,queueSearch:'',queuePage:1,review:'all',queueReview:'pending'};
  $('#source').innerHTML='<span class="status-dot"></span> '+esc(name);$('#source').classList.toggle('real',!demo);
  $('#source').title=name;$('#risk-count').textContent=data.stats.levels.high||0;
  navigate('overview');
@@ -102,7 +102,7 @@ function topRules(){let rs=[...data.rules].filter(r=>r.hits>0).sort((a,b)=>b.hit
 function overview(){
  const st=data.stats,total=Object.entries(st.totals).map(([c,v])=>cash(v,c)).join(' · ');
  return header('Обзор операций','Период наблюдения: '+esc(st.from)+' — '+esc(st.to),dlBtn())+
- (isDemo?notice('Демонстрационный набор: 1000 искусственных транзакций. Для конкурса загрузите файл организаторов.'):notice('Анализ завершён: <b>'+esc(sourceName)+'</b>. Риск — приоритет ручной проверки, а не вердикт о мошенничестве.'))+
+ (isDemo?notice('Демонстрационный набор: 1000 искусственных транзакций. Для конкурса загрузите файл организаторов.'):notice('Анализ завершён: <b>'+esc(sourceName)+'</b>.'+(batchSummary?' Файлов: '+batchSummary.files+' · исходных строк: '+nfmt(batchSummary.total)+' · удалено совпадающих дублей: '+nfmt(batchSummary.duplicates)+'.':'')+' Риск — приоритет ручной проверки, а не вердикт о мошенничестве.'))+
  '<div class="model-strip"><div><b>Модель риска</b><span>'+esc(data.ml_status)+(data.ml_config.active?' · '+esc(data.ml_config.mode_name)+' чувствительность · '+data.ml_config.flagged_count+' ML-сигналов':'')+'</span></div>'+btn('Как рассчитывается риск?','page','reports','ghost')+'</div>'+
  '<div class="grid4">'+metric('Всего транзакций',nfmt(st.count),'transactions')+metric('Счетов',nfmt(st.accounts),'accounts')+metric('Общая сумма',total,'money')+metric('Высокий риск',nfmt(st.levels.high||0),'warning','red',nfmt((st.levels.high||0)/st.count*100)+'%')+'</div>'+
  '<div class="grid-main"><section class="card"><div class="card-head"><div><h2>Активность операций</h2><p class="muted">Количество переводов за период</p></div>'+sym('clock')+'</div>'+activityChart()+'</section><section class="card"><div class="card-head"><div><h2>Уровни риска</h2><p class="muted">Распределение всех операций</p></div></div>'+donut()+'</section></div>'+
@@ -321,12 +321,14 @@ function investigation(){
  '<section class="card"><div class="card-head"><h2>Все обнаруженные признаки</h2></div>'+ (t.signals.length?t.signals.map(k=>'<div class="list-row"><div class="grow"><b>'+esc(rulesMap.get(k).name)+'</b><small>'+esc(t.details[k])+'<br>Категория: '+esc(data.groups[rulesMap.get(k).category])+'</small></div><span class="tag custom">+'+rulesMap.get(k).weight+'*</span></div>').join(''):'<p class="muted">Нет активных признаков.</p>')+'<p class="chart-note">* Номинальные веса; фактически учтённые баллы указаны в расчёте Risk Score выше.</p></section>'+
  '<section class="card"><div class="card-head"><h2>Автоматическое заключение</h2></div><p>'+esc(conclusion(t))+'</p><p class="chart-note">Оценка не является доказательством мошенничества.</p></section></div></div>'
 }
-function renderQueue(){let q=filters.queueSearch.toLowerCase(),arr=sorted.filter(t=>(t.score>=40||t.id===selected||q)&&(t.id===selected||reviewMatches(t,filters.queueReview))&&[t.id,t.sender,t.recipient].some(x=>x.toLowerCase().includes(q))).slice(0,80);
- $('#queue-items').innerHTML=arr.map(t=>'<button class="queue-item '+(t.id===selected?'active':'')+'" data-action="investigate" data-id="'+esc(t.id)+'"><span><b>'+esc(t.id)+'</b><small>'+esc(t.sender)+' → '+esc(t.recipient)+'</small>'+reviewBadge(t.id)+'</span><span class="risknum '+t.level+'">'+t.score+'</span></button>').join('')||'<p class="muted">Нет результатов.</p>'}
+function renderQueue(){let q=filters.queueSearch.toLowerCase(),arr=sorted.filter(t=>(t.score>=40||t.id===selected||q)&&(t.id===selected||reviewMatches(t,filters.queueReview))&&[t.id,t.sender,t.recipient].some(x=>x.toLowerCase().includes(q)));
+ filters.queuePage=Math.max(1,Math.min(filters.queuePage||1,Math.ceil(arr.length/pageSize)));
+ const visible=arr.slice((filters.queuePage-1)*pageSize,filters.queuePage*pageSize);
+ $('#queue-items').innerHTML=(visible.map(t=>'<button class="queue-item '+(t.id===selected?'active':'')+'" data-action="investigate" data-id="'+esc(t.id)+'"><span><b>'+esc(t.id)+'</b><small>'+esc(t.sender)+' → '+esc(t.recipient)+'</small>'+reviewBadge(t.id)+'</span><span class="risknum '+t.level+'">'+t.score+'</span></button>').join('')||'<p class="muted">Нет результатов.</p>')+pagination(arr.length,filters.queuePage,'queue')}
 function network(){
  if(!accountMap.has(graphCenter))graphCenter=data.accounts[0].id;
  return header('Граф связей','Исследуйте направления переводов, соседей и цепочки посредников.',btn(sym('investigation')+' Расследование','investigation-account',graphCenter,'primary'))+
- '<div class="network-layout"><section class="card network-card"><div class="network-tools"><input class="field" id="graph-search" list="account-list" value="'+esc(graphCenter)+'" placeholder="Выберите счёт" aria-label="Центральный счёт"><datalist id="account-list">'+data.accounts.map(a=>'<option value="'+esc(a.id)+'"></option>').join('')+'</datalist>'+btn('Найти','find-account','','secondary')+'<select class="field" id="depth" aria-label="Число шагов"><option value="1" '+(depth===1?'selected':'')+'>1 шаг</option><option value="2" '+(depth===2?'selected':'')+'>2 шага</option></select></div><div class="network-tools">'+btn('−','zoom-out','','ghost')+btn('+','zoom-in','','ghost')+btn('Сбросить вид','reset-view','','ghost')+(chainIndex>=0?btn('Снять выделение','clear-chain','','ghost'):'')+'</div><div id="graph-meta" class="muted section-gap"></div><div class="graph-canvas" id="graph-canvas"></div><div class="graph-legend">'+['high','medium','low'].map(l=>'<div class="legend-row"><span class="color-dot '+l+'"></span>'+labels[l]+' риск</div>').join('')+'<div class="legend-row"><span style="background:#bdadff;width:14px;height:2px"></span>Выделенная цепочка</div></div><p class="chart-note">Нажмите на узел, чтобы открыть его связи. Стрелки показывают направление; перетаскивайте фон для перемещения.</p></section><aside class="stack"><div class="card" id="graph-account"></div><div class="card"><div class="card-head"><h2>Цепочки</h2><span class="muted">'+data.chains.length+'</span></div><div style="max-height:430px;overflow:auto">'+data.chains.slice(0,100).map((c,i)=>'<button class="chain-card '+(i===chainIndex?'active':'')+'" data-action="chain" data-id="'+i+'"><strong>'+esc(chainLabels[c.kind])+'</strong><p>'+c.accounts.map(esc).join(' → ')+'</p><small>'+c.ids.length+' операций · '+esc(c.start.slice(0,16))+'</small></button>').join('')+(!data.chains.length?'<p class="muted">Хронологические цепочки не найдены.</p>':'')+'</div></div></aside></div>'
+ '<div class="network-layout"><section class="card network-card"><div class="network-tools"><input class="field" id="graph-search" list="account-list" value="'+esc(graphCenter)+'" placeholder="Выберите счёт" aria-label="Центральный счёт"><datalist id="account-list">'+data.accounts.slice(0,200).map(a=>'<option value="'+esc(a.id)+'"></option>').join('')+'</datalist>'+btn('Найти','find-account','','secondary')+'<select class="field" id="depth" aria-label="Число шагов"><option value="1" '+(depth===1?'selected':'')+'>1 шаг</option><option value="2" '+(depth===2?'selected':'')+'>2 шага</option></select></div><div class="network-tools">'+btn('−','zoom-out','','ghost')+btn('+','zoom-in','','ghost')+btn('Сбросить вид','reset-view','','ghost')+(chainIndex>=0?btn('Снять выделение','clear-chain','','ghost'):'')+'</div><div id="graph-meta" class="muted section-gap"></div><div class="graph-canvas" id="graph-canvas"></div><div class="graph-legend">'+['high','medium','low'].map(l=>'<div class="legend-row"><span class="color-dot '+l+'"></span>'+labels[l]+' риск</div>').join('')+'<div class="legend-row"><span style="background:#bdadff;width:14px;height:2px"></span>Выделенная цепочка</div></div><p class="chart-note">Нажмите на узел, чтобы открыть его связи. Стрелки показывают направление; перетаскивайте фон для перемещения.</p></section><aside class="stack"><div class="card" id="graph-account"></div><div class="card"><div class="card-head"><h2>Цепочки</h2><span class="muted">'+data.chains.length+'</span></div><div style="max-height:430px;overflow:auto">'+data.chains.slice(0,100).map((c,i)=>'<button class="chain-card '+(i===chainIndex?'active':'')+'" data-action="chain" data-id="'+i+'"><strong>'+esc(chainLabels[c.kind])+'</strong><p>'+c.accounts.map(esc).join(' → ')+'</p><small>'+c.ids.length+' операций · '+esc(c.start.slice(0,16))+'</small></button>').join('')+(!data.chains.length?'<p class="muted">Хронологические цепочки не найдены.</p>':'')+'</div></div></aside></div>'
 }
 function renderGraph(){
  const center=graphCenter, a=accountMap.get(center), selectedChain=chainIndex>=0?data.chains[chainIndex]:null;
@@ -413,7 +415,7 @@ function exportCsv(){const restore=!isDemo&&originalIds.size&&confirm('Восс�
 function exportCase(id){let t=txMap.get(id);if(!t)return;download('case_'+id.replace(/[^a-zA-Z0-9_-]/g,'_')+'.txt',[
  'TRACE Detective — расследование',isDemo?'Демонстрационные данные':sourceName,'Операция: '+t.id,'Отправитель: '+t.sender,'Получатель: '+t.recipient,'Сумма: '+t.amount+' '+t.currency,'Risk Score: '+t.score+'/100',...modelSettingsLines(),'Решение аналитика: '+reviewLabel(id),'Комментарий: '+(reviewRecords.get(id)?.note||'') , 'Дата решения: '+(reviewRecords.get(id)?.at||'—'),'Причины: '+t.reasons.join('; '),'Все сигналы: '+t.signals.map(k=>rulesMap.get(k).name+' (+'+rulesMap.get(k).weight+' до лимита): '+t.details[k]).join('; '),...explanationLines(t),'Хронология:',...relevant(t).map(q=>q.time+' | '+q.id+' | '+q.sender+' → '+q.recipient+' | '+q.amount+' '+q.currency),conclusion(t),'Риск — не доказательство мошенничества.'].join('\n'));toast('Отчёт скачан.')
 }
-function summary(){download('trace_report.txt',['TRACE Detective — отчёт',isDemo?'ДЕМО: искусственный набор':sourceName,'Период: '+data.stats.from+' — '+data.stats.to,'Всего операций: '+data.stats.count,'Счетов: '+data.stats.accounts,'Высокий риск: '+(data.stats.levels.high||0),'Цепочек: '+data.stats.chains,'Ручная разметка: '+reviewCounts().fraud+' подтверждено / '+reviewCounts().clear+' ложных тревог',...modelSettingsLines(),'Сигналы:',...data.rules.map(r=>{const t=data.transactions.find(t=>t.signals.includes(r.id));return r.name+': '+r.hits+(t?' | пример: '+t.id+' — '+t.details[r.id]:'') }),...data.notes].join('\n'));toast('Сводный отчёт скачан.')}
+function summary(){download('trace_report.txt',['TRACE Detective — отчёт',isDemo?'ДЕМО: искусственный набор':sourceName,...(batchSummary?['Файлов: '+batchSummary.files+'; исходных строк: '+batchSummary.total+'; удалено дублей: '+batchSummary.duplicates]:[]),'Период: '+data.stats.from+' — '+data.stats.to,'Всего операций: '+data.stats.count,'Счетов: '+data.stats.accounts,'Высокий риск: '+(data.stats.levels.high||0),'Цепочек: '+data.stats.chains,'Ручная разметка: '+reviewCounts().fraud+' подтверждено / '+reviewCounts().clear+' ложных тревог',...modelSettingsLines(),'Сигналы:',...data.rules.map(r=>{const t=data.transactions.find(t=>t.signals.includes(r.id));return r.name+': '+r.hits+(t?' | пример: '+t.id+' — '+t.details[r.id]:'') }),...data.notes].join('\n'));toast('Сводный отчёт скачан.')}
 function graph(id){if(!accountMap.has(id)){toast('Счёт не найден.');return}graphCenter=id;chainIndex=-1;zoom=1;graphOffset=[0,0];navigate('network')}
 function investigate(id){if(!txMap.has(id))return;selected=id;navigate('investigation')}
 document.addEventListener('click',e=>{
@@ -431,6 +433,7 @@ document.addEventListener('click',e=>{
  case 'investigation-account':{const t=sorted.find(t=>t.sender===id||t.recipient===id);if(t)investigate(t.id);break}
  case 'rule':filters.rule=id;filters.risk='all';filters.txSearch='';filters.txPage=1;navigate('transactions');break;
  case 'tx-prev':filters.txPage--;renderTransactions();break;case 'tx-next':filters.txPage++;renderTransactions();break;
+ case 'queue-prev':filters.queuePage--;renderQueue();break;case 'queue-next':filters.queuePage++;renderQueue();break;
  case 'acc-prev':filters.accPage--;renderAccounts();break;case 'acc-next':filters.accPage++;renderAccounts();break;
  case 'find-account':graph($('#graph-search').value.trim());break;
  case 'zoom-in':zoom=Math.min(2.3,zoom+.2);updateGraphTransform();break;case 'zoom-out':zoom=Math.max(.55,zoom-.2);updateGraphTransform();break;
@@ -444,7 +447,8 @@ document.addEventListener('input',e=>{
  const id=e.target.id,v=e.target.value;
  if(id==='tx-search'){filters.txSearch=v;filters.txPage=1;renderTransactions()}
  if(id==='acc-search'){filters.accSearch=v;filters.accPage=1;renderAccounts()}
- if(id==='queue-search'){filters.queueSearch=v;renderQueue()}
+ if(id==='queue-search'){filters.queueSearch=v;filters.queuePage=1;renderQueue()}
+ if(id==='graph-search'){const list=$('#account-list');const q=v.toLowerCase();if(list)list.innerHTML=data.accounts.filter(a=>a.id.toLowerCase().includes(q)).slice(0,200).map(a=>'<option value="'+esc(a.id)+'"></option>').join('')}
  if(id==='minutes')$('#saving-output').innerHTML=savingAnswer(v);
 });
 document.addEventListener('change',e=>{let id=e.target.id,v=e.target.value;
@@ -454,7 +458,7 @@ document.addEventListener('change',e=>{let id=e.target.id,v=e.target.value;
  if(id==='acc-risk'){filters.accRisk=v;filters.accPage=1;renderAccounts()}
  if(id==='depth'){depth=Number(v);renderGraph()}
  if(id==='tx-review'){filters.review=v;filters.txPage=1;renderTransactions()}
- if(id==='queue-review'){filters.queueReview=v;renderQueue()}
+ if(id==='queue-review'){filters.queueReview=v;filters.queuePage=1;renderQueue()}
  if(id==='assistant-question')$('#assistant-answer').innerHTML=assistantAnswer(v);
 });
 document.addEventListener('keydown',e=>{if(e.target.id==='graph-search'&&e.key==='Enter')graph(e.target.value.trim());if(e.target.matches('.graph-node')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();graph(e.target.dataset.id)}});
@@ -466,25 +470,55 @@ $('#menu').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
 $('#upload').addEventListener('click',()=>$('#upload-dialog').showModal());
 $('#ml').addEventListener('change',updateSensitivity);
 $('#ml-sensitivity').addEventListener('change',updateSensitivity);
-$('#file').addEventListener('change',e=>readFile(e.target.files[0]));
-$('#drop').addEventListener('dragover',e=>{e.preventDefault();$('#drop').classList.add('drag')});$('#drop').addEventListener('dragleave',()=>$('#drop').classList.remove('drag'));$('#drop').addEventListener('drop',e=>{e.preventDefault();$('#drop').classList.remove('drag');readFile(e.dataTransfer.files[0])});
-async function readFile(file){if(!file||busy)return;pendingCsv='';pendingName='';pendingHeaders=[];$('#mapping').innerHTML='';$('#upload-error').textContent='';$('#analyze').disabled=true;
- if(file.size>5*1024*1024){$('#upload-error').textContent='Файл слишком большой (максимум 5 МБ при загрузке через браузер).';return}
- try{const buf=await file.arrayBuffer();try{pendingCsv=new TextDecoder('utf-8',{fatal:true}).decode(buf)}catch{pendingCsv=new TextDecoder('windows-1251').decode(buf)}
- pendingName=file.name;$('#file-label').textContent=file.name+' · '+Math.max(1,Math.round(file.size/1024))+' КБ';$('#analyze').disabled=!pendingCsv.trim()}
- catch(e){$('#upload-error').textContent='Не удалось прочитать файл.'}
-}
+$('#file').addEventListener('change',e=>readFiles(e.target.files));
+$('#drop').addEventListener('dragover',e=>{e.preventDefault();$('#drop').classList.add('drag')});$('#drop').addEventListener('dragleave',()=>$('#drop').classList.remove('drag'));$('#drop').addEventListener('drop',e=>{e.preventDefault();$('#drop').classList.remove('drag');readFiles(e.dataTransfer.files)});
 const mappingFields={id:'ID транзакции *',sender:'Отправитель *',recipient:'Получатель *',amount:'Сумма *',time:'Дата и время *',type:'Тип операции',status:'Статус',geo:'Регион/страна получателя',currency:'Валюта',created:'Дата открытия счёта'};
-function showMapping(headers){pendingHeaders=headers;$('#mapping').innerHTML='<div class="eyebrow" style="margin-top:16px">СОПОСТАВЛЕНИЕ КОЛОНОК</div><div class="mapping-grid">'+Object.entries(mappingFields).map(([k,name])=>'<label>'+name+'<select class="field" data-mapping="'+k+'"><option value="">Авто / отсутствует</option>'+headers.map(h=>'<option value="'+esc(h)+'">'+esc(h)+'</option>').join('')+'</select></label>').join('')+'</div>'}
-$('#analyze').addEventListener('click',async()=>{if(!pendingCsv||busy)return;busy=true;$('#analyze').disabled=true;$('#analyze').textContent='Анализируем…';$('#upload-error').textContent='';
- const mapping={};document.querySelectorAll('[data-mapping]').forEach(s=>{if(s.value)mapping[s.dataset.mapping]=s.value});
- try{const prepared=privacyPrepare(pendingCsv,mapping);const r=await api('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csv:prepared.csv,mapping:prepared.mapping,...currentSettings()})});originalIds=prepared.original;setData(r,'Защищённый CSV',false);resetPending();$('#upload-dialog').close();toast('Анализ завершён: '+r.stats.count+' операций.')}
- catch(e){$('#upload-error').textContent=e.message;if(e.headers?.length&&!pendingHeaders.length)showMapping(e.headers)}
- finally{busy=false;$('#analyze').disabled=!pendingCsv;$('#analyze').textContent='Начать анализ'}
+const stage=msg=>$('#import-progress').textContent=msg;
+const paint=()=>new Promise(resolve=>setTimeout(resolve,0));
+async function readFiles(list){
+ if(busy||!list?.length)return;const version=++readVersion,files=Array.from(list);
+ pendingFiles=[];$('#mapping').innerHTML='';$('#batch-files').textContent='';$('#upload-error').textContent='';$('#analyze').disabled=true;
+ if(files.length>PRIVATE_MAX_FILES||files.reduce((s,f)=>s+f.size,0)>PRIVATE_MAX_BYTES){$('#upload-error').textContent='Максимум 20 файлов и 25 МБ суммарно.';stage('');return}
+ const prepared=[];let count=0;
+ try{
+  for(const [i,file] of files.entries()){
+   stage('Чтение файла '+(i+1)+' из '+files.length+'…');
+   if(!/\.csv$/i.test(file.name))throw Error('Выберите файлы с расширением .csv.');
+   const buf=await file.arrayBuffer();if(version!==readVersion)return;
+   let raw;try{raw=new TextDecoder('utf-8',{fatal:true}).decode(buf)}catch{raw=new TextDecoder('windows-1251').decode(buf)}
+   const rows=privacyRows(raw),headers=rows[0];count+=rows.length-1;
+   if(count>PRIVATE_MAX_ROWS)throw Error('Суммарно более 50 000 строк.');
+   let needsMapping=false;try{privacyMapping(headers)}catch{needsMapping=true}
+   prepared.push({raw,headers,needsMapping,rows:rows.length-1,name:file.name});
+  }
+  if(version!==readVersion)return;pendingFiles=prepared;
+  $('#file-label').textContent=files.length+' CSV · '+nfmt(count)+' строк';
+  $('#batch-files').textContent=prepared.map((f,i)=>(i+1)+'. '+f.name+' ('+nfmt(f.rows)+')').join(' · ');
+  $('#mapping').innerHTML=prepared.map((f,i)=>'<details class="method-details" '+(f.needsMapping?'open':'')+'><summary>Колонки файла '+(i+1)+' — '+esc(f.name)+'</summary><div class="mapping-grid">'+Object.entries(mappingFields).map(([k,name])=>'<label>'+name+'<select class="field" data-file-index="'+i+'" data-mapping="'+k+'"><option value="">Авто / отсутствует</option>'+f.headers.map(h=>'<option value="'+esc(h)+'">'+esc(h)+'</option>').join('')+'</select></label>').join('')+'</div></details>').join('');
+  stage('Файлы прочитаны локально. Готово к объединению.');$('#analyze').disabled=false;
+ }catch(e){if(version===readVersion){pendingFiles=[];$('#upload-error').textContent=e.message;stage('');}}
+}
+$('#analyze').addEventListener('click',async()=>{
+ if(!pendingFiles.length||busy)return;busy=true;$('#analyze').disabled=true;$('#analyze').textContent='Анализируем…';$('#upload-error').textContent='';
+ const mappings=pendingFiles.map(()=>({}));document.querySelectorAll('[data-mapping]').forEach(s=>{if(s.value)mappings[Number(s.dataset.fileIndex)][s.dataset.mapping]=s.value});
+ try{
+  stage('Объединение CSV, проверка дубликатов и псевдонимизация…');await paint();
+  const prepared=privacyPrepareBatch(pendingFiles.map((f,i)=>({raw:f.raw,mapping:mappings[i]})));
+  stage('Анализ '+nfmt(prepared.unique)+' уникальных операций на сервере · правила, граф и ML…');await paint();
+  const body=JSON.stringify({csv:prepared.csv,mapping:prepared.mapping,...currentSettings()});
+  if(new TextEncoder().encode(body).length>32*1024*1024)throw Error('Подготовленный запрос превышает 32 МБ. Уменьшите набор.');
+  const r=await api('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body});
+  stage('Результаты получены. Построение интерфейса…');await paint();
+  originalIds=prepared.original;batchSummary={files:prepared.files,total:prepared.total,duplicates:prepared.duplicates};
+  setData(r,'Защищённый CSV · '+prepared.files+' файл(ов)',false);resetPending();$('#upload-dialog').close();toast('Анализ завершён: '+nfmt(r.stats.count)+' операций.');
+ }catch(e){$('#upload-error').textContent=e.message;stage('Не удалось завершить анализ.');}
+ finally{busy=false;$('#analyze').disabled=!pendingFiles.length;$('#analyze').textContent='Начать анализ'}
 });
-function resetPending(){pendingCsv='';pendingName='';pendingHeaders=[];$('#file').value='';$('#file-label').textContent='Выберите CSV или перетащите сюда';$('#mapping').innerHTML='';$('#analyze').disabled=true;}
+function resetPending(){++readVersion;pendingFiles=[];$('#file').value='';$('#file-label').textContent='Выберите один или несколько CSV';$('#batch-files').textContent='';$('#mapping').innerHTML='';$('#analyze').disabled=true;stage('');}
+$('#upload-dialog').addEventListener('cancel',e=>{if(busy)e.preventDefault()});
+$('#close-form').addEventListener('submit',e=>{if(busy)e.preventDefault()});
 $('#upload-dialog').addEventListener('close',()=>{if(!busy)resetPending()});
 $('#clear-session').addEventListener('click',()=>{if(busy)return;if(!confirm('Очистить данные, решения и исходные идентификаторы текущей сессии?'))return;try{for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(k?.startsWith('trace-feedback-v1:'))localStorage.removeItem(k)}}catch{} location.reload()});
-$('#demo-load').addEventListener('click',()=>{if(busy)return;$('#upload-dialog').close();loadDemo()});
+$('#demo-load').addEventListener('click',()=>{if(busy)return;resetPending();$('#upload-dialog').close();loadDemo()});
 try{if(!localStorage.getItem('trace-privacy-v2')){for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(k?.startsWith('trace-feedback-v1:'))localStorage.removeItem(k)}localStorage.setItem('trace-privacy-v2','1')}}catch{}
 loadDemo();

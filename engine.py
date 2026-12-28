@@ -8,9 +8,9 @@ from statistics import median
 from bisect import bisect_left, bisect_right, insort
 from itertools import groupby
 from io import StringIO
-import csv, re, math, random, json, hashlib
+import csv, re, math, random, json, hashlib, heapq
 
-MAX_ROWS = 10000
+MAX_ROWS = 50000
 GROUPS = {
     'financial': 'Финансовые', 'time': 'Временные', 'behavior': 'Поведенческие',
     'graph': 'Графовые', 'flow': 'Движение средств', 'ml': 'ML-сигнал'
@@ -136,8 +136,8 @@ def add(t, code, explanation, related=()):
     if code not in t['signals']:
         t['signals'][code]=explanation
     for r in related:
-        if r['id']!=t['id'] and len(t['links'])<100:
-            t['links'].add(r['id'])
+        if len(t['links'])>=t.get('link_limit',100):break
+        if r['id']!=t['id']:t['links'].add(r['id'])
 
 def level(score): return 'high' if score>=70 else 'medium' if score>=40 else 'low'
 
@@ -182,10 +182,11 @@ def amount_profiles(ordered, amounts):
                        for c,values in amounts.items()
                        for positive in [[v for v in values if v>0]]}
     outgoing=defaultdict(list); incoming=defaultdict(list)
+    small_profiles=[{'count':n,'median':None,'ratio':None} for n in range(AMOUNT_PROFILE_MIN)]
     def profile(history, amount):
         n=len(history)
         if n<AMOUNT_PROFILE_MIN:
-            return {'count':n,'median':None,'ratio':None}
+            return small_profiles[n]
         mid=(history[(n-1)//2]+history[n//2])/2
         return {'count':n,'median':mid,'ratio':amount/max(AMOUNT_DENOMINATOR_FLOOR,mid)}
     for _,group in groupby(ordered,key=lambda t:t['dt']):
@@ -275,8 +276,12 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
     rows,actual=read_csv(raw,mapping)
     # Identity is based on parsed data, not ML settings or file name.
     identity_fields=('id','sender','recipient','decimal','dt','has_clock','type','status','geo','currency','created')
-    dataset_id=hashlib.sha256(json.dumps([[str(t[k]) for k in identity_fields] for t in rows],
-                                        ensure_ascii=False,separators=(',',':')).encode('utf-8')).hexdigest()
+    digest=hashlib.sha256();digest.update(b'[')
+    for i,t in enumerate(rows):
+        if i:digest.update(b',')
+        digest.update(json.dumps([str(t[k]) for k in identity_fields],ensure_ascii=False,separators=(',',':')).encode('utf-8'))
+    digest.update(b']');dataset_id=digest.hexdigest()
+    for t in rows:t['link_limit']=24 if len(rows)>10000 else 100
     ordered=sorted(rows,key=lambda t:t['dt'])  # stable input order for equal timestamps, independent of pseudonyms
     outgoing=defaultdict(list); incoming=defaultdict(list); activity=defaultdict(list)
     edges=defaultdict(list); amounts=defaultdict(list); geo_history=defaultdict(list)
@@ -299,6 +304,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
     # Individual and sender-history features.
     for a,ts in outgoing.items():
         recipients=Counter(); geo_counts=Counter(); last=None
+        nights=0; old=Counter(); old_max=0; geo_total=0; geo_max=0
         for idx,t in enumerate(ts):
             c=t['currency']; x=t['amount']; context=t['amount_context']
             source=context['source']; baseline=context['baseline']; ratio=context['ratio']
@@ -314,23 +320,25 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
                 add(t,'round',f'Сумма {amount_text(x)} {c} немного ниже круглого значения.')
             if repeated_digits(t['decimal']):
                 add(t,'digits',f'В целой сумме {amount_text(x)} {c} повторяется цифровой узор.')
-            if t['has_clock'] and t['dt'].hour<5 and (idx<5 or sum(p['has_clock'] and p['dt'].hour<5 for p in ts[:idx])/idx<.25):
-                context=f'Предыдущих исходящих операций: {idx}; истории недостаточно для устойчивого профиля.' if idx<5 else f'Из {idx} предыдущих исходящих операций ночных: {sum(p["has_clock"] and p["dt"].hour<5 for p in ts[:idx])}.'
+            if t['has_clock'] and t['dt'].hour<5 and (idx<5 or nights/idx<.25):
+                context=f'Предыдущих исходящих операций: {idx}; истории недостаточно для устойчивого профиля.' if idx<5 else f'Из {idx} предыдущих исходящих операций ночных: {nights}.'
                 add(t,'night',f'Время операции: {t["dt"]:%H:%M}. {context}')
             if last and t['dt']-last['dt']>=timedelta(days=14) and idx>=3:
                 add(t,'dormant',f'Счёт возобновил исходящие переводы после перерыва в {(t["dt"]-last["dt"]).days} дн.')
+            if idx>=4:
+                key=ts[idx-4]['recipient'];old[key]+=1;old_max=max(old_max,old[key])
             if idx>=8 and not recipients[t['recipient']]:
-                old=Counter(p['recipient'] for p in ts[:idx-3])
                 recent=ts[idx-3:idx+1]
-                if old and max(old.values())/sum(old.values())>=.5 and len({p['recipient'] for p in recent if p['recipient'] not in old})>=3:
+                if old and old_max/(idx-3)>=.5 and len({p['recipient'] for p in recent if p['recipient'] not in old})>=3:
                     add(t,'new_recipient','После устойчивого круга получателей появились несколько новых получателей.')
             g=t['geo'].casefold()
             if g:
-                total=sum(geo_counts.values())
-                if total>=5 and not geo_counts[g] and max(geo_counts.values())/total>=.65:
+                total=geo_total
+                if total>=5 and not geo_counts[g] and geo_max/total>=.65:
                     old_geo, old_count=geo_counts.most_common(1)[0]
                     add(t,'geo',f'Новый регион/страна: {t["geo"]}. Ранее {old_count} из {total} операций с географией были направлены в {old_geo}.')
-                geo_counts[g]+=1
+                geo_counts[g]+=1;geo_total+=1;geo_max=max(geo_max,geo_counts[g])
+            nights+=bool(t['has_clock'] and t['dt'].hour<5)
             last=t; recipients[t['recipient']]+=1
         # Sustained weekend-only behavior spanning more than one weekend.
         days={t['dt'].date() for t in ts}
@@ -344,42 +352,68 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
             distinct=len({t['recipient'] for t in group})
             if len(group)>=4 and distinct>=4:
                 for t in group: add(t,'same_amount',f'Одинаковая сумма направлена {distinct} разным получателям.',group)
-        # Time burst, rolling time-window.
-        left=0
-        for i,t in enumerate(ts):
-            while t['dt']-ts[left]['dt']>timedelta(minutes=10): left+=1
+        # Rolling windows: mark each newly covered row once. First qualifying
+        # window provides bounded representative links, not repeated quadratic scans.
+        clocked=[q for q in ts if q['has_clock']]
+        left=0; marked=-1
+        for i,t in enumerate(clocked):
+            while t['dt']-clocked[left]['dt']>timedelta(minutes=10):left+=1
             if i-left+1>=4:
-                g=[q for q in ts[left:i+1] if q['has_clock']]
-                if len(g)>=4:
-                    for q in g: add(q,'burst',f'За {(g[-1]["dt"]-g[0]["dt"]).total_seconds()/60:.1f} мин. зафиксировано {len(g)} исходящих операций.',g)
+                evidence=clocked[left:min(i+1,left+t['link_limit']+1)]
+                detail=f'За {(t["dt"]-clocked[left]["dt"]).total_seconds()/60:.1f} мин. зафиксировано {i-left+1} исходящих операций.'
+                for q in clocked[max(left,marked+1):i+1]:add(q,'burst',detail,evidence)
+                marked=i
     for a,ts in incoming.items():
-        # Many distinct senders in a rolling day.
-        left=0; counts=Counter()
+        left=0;counts=Counter();marked=-1
         for i,t in enumerate(ts):
             counts[t['sender']]+=1
             while t['dt']-ts[left]['dt']>timedelta(hours=24):
-                k=ts[left]['sender']; counts[k]-=1
-                if counts[k]==0: del counts[k]
+                k=ts[left]['sender'];counts[k]-=1
+                if counts[k]==0:del counts[k]
                 left+=1
             if len(counts)>=5:
-                group=ts[left:i+1]
-                for q in group: add(q,'fanin',f'В наблюдаемом окне до 24 часов получено {len(group)} операций от {len(counts)} разных отправителей.',group)
+                evidence=ts[left:min(i+1,left+t['link_limit']+1)]
+                detail=f'В наблюдаемом окне до 24 часов получено {i-left+1} операций от {len(counts)} разных отправителей.'
+                for q in ts[max(left,marked+1):i+1]:add(q,'fanin',detail,evidence)
+                marked=i
     # Matched chronological flows, not proof of tracing particular funds.
-    outgoing_times={a:[t['dt'] for t in ts] for a,ts in outgoing.items()}
-    def next_txs(t, hours=1):
-        ts=outgoing.get(t['recipient'],[]); times=outgoing_times.get(t['recipient'],[])
-        l=bisect_right(times,t['dt']); r=bisect_right(times,t['dt']+timedelta(hours=hours))
-        return [q for q in ts[l:r] if q['has_clock']] if t['has_clock'] else []
-    def matching(t,q):
-        return (t['currency']==q['currency'] and t['amount']>0 and .80*t['amount']<=q['amount']<=1.05*t['amount'])
+    flow_groups=defaultdict(list); flow_buckets=defaultdict(lambda:defaultdict(list))
+    for i,t in enumerate(ordered):
+        t['order']=i
+        if t['has_clock']:
+            key=(t['sender'],t['currency'])
+            flow_groups[key].append(t);flow_buckets[key][t['amount']].append(t)
+    flow_times={k:[t['dt'] for t in ts] for k,ts in flow_groups.items()}
+    amount_keys={k:sorted(b) for k,b in flow_buckets.items()}
+    bucket_times={k:{a:[t['dt'] for t in ts] for a,ts in b.items()} for k,b in flow_buckets.items()}
+    def flow_choices(t):
+        if 'flow_choices' in t:return t['flow_choices']
+        key=(t['recipient'],t['currency']);ts=flow_groups.get(key,[]);times=flow_times.get(key,[])
+        if not t['has_clock'] or t['amount']<=0 or not ts:
+            t['flow_choices']=([],[]);return t['flow_choices']
+        start=t['dt'];end=start+timedelta(hours=1);x=t['amount']
+        l=bisect_right(times,start);r=bisect_right(times,end)
+        amounts=amount_keys[key];al=bisect_left(amounts,.80*x);ar=bisect_right(amounts,1.05*x)
+        if r-l<=4*(ar-al):
+            candidates=(q for q in ts[l:r] if .80*x<=q['amount']<=1.05*x)
+        else:
+            # For each amount, only the first four chronological matches can
+            # enter either top-four ordering. This avoids scanning dense repeats.
+            def bucket_candidates():
+                for a in amounts[al:ar]:
+                    bt=bucket_times[key][a];bl=bisect_right(bt,start);br=bisect_right(bt,end)
+                    yield from flow_buckets[key][a][bl:min(br,bl+4)]
+            candidates=bucket_candidates()
+        candidates=list(candidates)
+        nearest=heapq.nsmallest(4,candidates,key=lambda q:(abs(q['amount']-x),q['order']))
+        earliest=heapq.nsmallest(4,candidates,key=lambda q:q['order'])
+        t['flow_choices']=(nearest,earliest);return t['flow_choices']
     def is_refund(t):
         s=norm(t['type']+' '+t['status'])
         return any(w in s for w in ('refund','chargeback','reversal','refunded','возврат','возвращен','возвращён','сторно'))
     for t in ordered:
         # Group bounded to avoid pathological expansion. Prefer closest amount and earliest event.
-        candidates=[q for q in next_txs(t) if matching(t,q)]
-        candidates.sort(key=lambda q:(abs(q['amount']-t['amount']),q['dt']))
-        for q in candidates[:4]:
+        for q in flow_choices(t)[0]:
             if q['recipient']==t['sender']:
                 add(t,'mirror','Обнаружен встречный перевод близкой суммы.',[q]);add(q,'mirror','Обнаружен встречный перевод близкой суммы.',[t])
                 continue
@@ -393,7 +427,7 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
             # Search time-ordered chains through three or four distinct accounts and cycles.
             def extend(path, seen):
                 if len(path)>=4:return
-                for n in [u for u in next_txs(path[-1]) if matching(path[-1],u)][:4]:
+                for n in flow_choices(path[-1])[1]:
                     full=path+[n]
                     if n['recipient']==path[0]['sender'] and len(full)>=3:
                         for item in full: add(item,'cycle','Обнаружена хронологическая замкнутая цепочка переводов близкой суммы.',full)
@@ -409,10 +443,12 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
         first=ts[0]['dt']
         if len(ts)<2: continue
         ins=incoming.get(a,[]); outs=outgoing.get(a,[])
+        first_in={}
+        for q in ins:first_in.setdefault(q['currency'],q['dt'])
         recent=[t for t in outs if t['dt']-first<=timedelta(days=1)]
         for t in recent:
             age=t['dt']-(t['created'] or first)
-            if timedelta(0)<=age<=timedelta(days=1) and (t['created'] or first-global_start>=timedelta(days=2)) and t['amount']>=2*med_currency[t['currency']] and any(q['dt']<=t['dt'] and q['currency']==t['currency'] for q in ins):
+            if timedelta(0)<=age<=timedelta(days=1) and (t['created'] or first-global_start>=timedelta(days=2)) and t['amount']>=2*med_currency[t['currency']] and t['currency'] in first_in and first_in[t['currency']]<=t['dt']:
                 add(t,'new','Крупный исходящий перевод в начале активности '+('недавно открытого счёта.' if t['created'] else 'впервые наблюдаемого счёта (дата открытия неизвестна).'))
     # Dense local neighborhoods. Do not mark every member of a giant connected component as suspicious.
     neighbors=defaultdict(set)
@@ -422,6 +458,8 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
         common=neighbors[a]&neighbors[b]
         if len(common)>=2 and a!=b:
             for t in edges[a,b]: add(t,'cluster',f'У отправителя и получателя {len(common)} общих соседей в графе переводов.')
+    for t in rows:t.pop('flow_choices',None);t.pop('order',None)
+    flow_groups.clear();flow_buckets.clear();flow_times.clear();amount_keys.clear();bucket_times.clear()
     # Optional statistical signal, including rule count, trained without fraud labels.
     # Same eight pre-ML inputs for every transaction; the optional feedback
     # layer can learn from them even if Isolation Forest is disabled.
@@ -445,14 +483,18 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
             ml_status='Активен · Isolation Forest'
         except ImportError: ml_status='Недоступен: установите scikit-learn'
     elif use_ml: ml_status=f'Недостаточно строк для ML (нужно {ML_MIN_ROWS})'
-    out=[]; by_id={}; hits=Counter()
+    out=[]; by_id={}; hits=Counter(); breakdown_cache={}
     for t,feature_vector in zip(rows,features):
         groups=Counter()
         ordered_codes=sorted(t['signals'],key=lambda k:(-RULES[k][1],k))
         for code in ordered_codes:
             cat,weight,_=RULES[code];groups[cat]+=weight;hits[code]+=1
-        breakdown=score_breakdown(groups)
-        capped={c['id']:c['applied'] for c in breakdown['categories']}
+        signature=tuple(groups[c] for c in GROUPS)
+        if signature in breakdown_cache:breakdown,capped=breakdown_cache[signature]
+        else:
+            breakdown=score_breakdown(groups)
+            capped={c['id']:c['applied'] for c in breakdown['categories']}
+            if len(breakdown_cache)<4096:breakdown_cache[signature]=(breakdown,capped)
         score=breakdown['score']
         # All active rules retained; concise explanations limited to three.
         public={k:t[k] for k in ('id','sender','recipient','amount','currency','geo','status','type')}
@@ -463,6 +505,9 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
                       ml_explanation=t.get('ml_explanation',{'status':'unavailable','note':ml_status}),
                       has_clock=t['has_clock'])
         out.append(public);by_id[t['id']]=public
+        keep={k:t[k] for k in ('id','currency','amount','dt','geo','has_clock')}
+        t.clear();t.update(keep)
+    del edges,neighbors,amounts,ordered,features,breakdown_cache
     accounts=[]
     for a,ts in activity.items():
         ranked=sorted((by_id[t['id']] for t in ts),key=lambda x:-x['score'])
@@ -509,7 +554,8 @@ def analyze(raw, mapping=None, use_ml=True, ml_sensitivity='standard'):
                 'Risk Score — приоритет проверки, не вероятность мошенничества.',
                 'Время берётся из CSV без пересчёта часового пояса. При смешанных часовых поясах предварительно приведите даты к единому локальному времени.',
                 'Для строк без времени суток ночные и быстрые транзитные признаки неприменимы; ML использует технический час 00.',
-                'Оценка счёта — максимальный Risk Score связанных операций.']}
+                'Оценка счёта — максимальный Risk Score связанных операций.',
+                'Хронология показывает ограниченную выборку связей (до 24 на операцию при наборе более 10 000 строк; до 100 иначе); цепочки ограничены 300 примерами. Все операции участвуют в подсчёте риска.']}
 
 def demo_csv():
     rng=random.Random(27); buf=StringIO(); w=csv.writer(buf)
